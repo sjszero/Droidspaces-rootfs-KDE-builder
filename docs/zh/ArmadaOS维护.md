@@ -983,3 +983,28 @@ StS2（Steam AppID `2868840`）在 box64 下启动时，RitsuLib 的 Harmony pat
 - **FEX 接入镜像**（Dockerfile 第 8f 节）：`scripts/armada/fex` → `/usr/local/libexec/fex`，跑 `build-fex.sh --install --thunks` + `install-x86-64-libs.sh`，装 `/usr/local/bin/steam-fex`，清 `/var/tmp` 临时树。
 - **不再提供 FEX 兼容层**：删掉 FEX 的 `compatibilitytool.vdf` / `toolmanifest.vdf` / `fex-run`。FEX 只负责 Steam 本体和 x86 图形测试；`armada-game-launch` 仅在 `ARMADA_X86_TOOL=fex` 时才走 FEX 层，并把选择打到 stderr。
 - **审查修正**：`fex-binfmt` 与 `box64-binfmt` 改为按 interpreter 注销（原名列表漏了遗留的 `box64`）；`install-zink.sh` 的 mesa/llvm soname 改 glob（原本写死 26.0.3/22.1，镜像升级即挂）、结束清理 `/var/tmp`；`fex-deps.py` 缺 `readelf` 时报错而非输出 COMPLETE；`build-fex.sh` 补丁循环加空目录保护并清理旧的 `/usr/local/lib/binfmt.d/FEX-*.conf`。
+
+## 2026-12-01 默认预装 Armada Compat 容器版
+
+### 现象与取证
+
+构建仓库基线为 `1b0f21f`，修改前工作区干净。运行容器为 ArmadaOS-Freedom 44、`aarch64`，维护用户 Gold（UID/GID `1001:1001`）。`/usr/share/decky-plugins` 只有 `DeckyClash`、`armada-control`、`armada-store` 和 `uu-accelerator`；Gold 的 `~/homebrew/plugins/armada-compat/package.json` 则是手工安装的 `0.0.0-dev`。已有安装不能证明镜像自带该插件。
+
+`/usr/lib/decky-loader/armada-decky-sync` 使用 `src=/usr/share/decky-plugins`，调用 `armada-plugin-seed.py` 同步到构建用户的 `~/homebrew/plugins`。`configure-armada-decky.py` 已支持替换用户名，因此无需增加新的开机服务或硬编码 Gold 的安装目录。
+
+### 仓库改动
+
+- 新增 `scripts/armada/configure/install-armada-compat.py`，获取公开 Release `sjszero/armada-compat/v0.0.1` 的 `armada-compat-ds.zip`。固定 SHA256 为 `f9b082982be5e3abd46ae56e6e4aad711bc1ab2106f4a11401fa07bdc402c26c`；构建时检查归档摘要、包名、版本及完整文件清单，拒绝错误包、符号链接与目录穿越，校验失败返回非零。
+- 在 `ArmadaOS.Dockerfile` 第 13 节预置 `/usr/share/decky-plugins/armada-compat`。目录统一为 `0755`、文件为 `0644`；相同内容重复执行不变，已有不同内容拒绝覆盖。步骤位于原生编译之后，更新插件时可复用编译缓存。首次启动复用现有 Decky 同步机制。
+- `ARMADA_COMPAT_RELEASE_BASE_URL` 构建参数可指定 Release 镜像下载源，仍要求同一个固定 SHA256；安装器的 `--archive` 可使用已缓存的发布 ZIP。升级时须同时更新安装器中的版本与摘要。
+- 中英文项目说明补充默认内置版本、容器版资产及首次启动安装路径。
+
+### 容器侧实测
+
+使用 `~/.cache/armada-compat-builder-validation/` 下的隔离目录运行安装器和容器中现有的 `armada-plugin-seed.py`，共 **12 项检查通过**：安装所得 **30 个文件**与发布包逐字节相同，容器版标识与权限正确；重复安装不改变 inode/mtime；原生版 ZIP、损坏 ZIP、已有不同内容和符号链接目标均以非零退出；包内 Python 模块可编译；Gold 和自定义用户 DeckyProbe 的首次同步、重复同步与本地修改保留通过；较新安装版本保留；现有 Decky 配置的自定义用户名通过；新增 Dockerfile RUN 块通过 Bash 语法和 ShellCheck error 级检查。检查报告保存在 `~/.cache/armada-compat-builder-validation/validation-report.json`。
+
+实际联网安装也已执行：本机直连 GitHub 下载超时并以非零退出；改用 `https://gh.monlor.com/https://github.com/sjszero/armada-compat/releases/download` 后下载并安装成功（返回码 `0`），固定 SHA256 校验通过，安装目录位于上述缓存目录的 `network-root/usr/share/decky-plugins/armada-compat`。构建默认仍使用 GitHub 官方地址，网络受限时可显式覆盖下载基址。
+
+### 未验证范围
+
+本轮只验证隔离目录中的安装及真实同步 helper，没有替换运行中的 `0.0.0-dev`，也没有重启 Decky、Steam 或图形会话。完整 ArmadaOS RootFS 尚未重建，首次冷启动及 Decky 中的 UI 加载仍待新镜像实测；当前容器的 rootless Podman 因 `newuidmap: Operation not permitted` 无法启动。仓库改动尚未 commit / push。

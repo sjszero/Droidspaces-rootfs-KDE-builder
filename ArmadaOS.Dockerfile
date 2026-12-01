@@ -2420,6 +2420,16 @@ RUN set -eux; \
     grep -F 'xdg-desktop-portal*' /etc/dnf/dnf.conf | grep -q '^excludepkgs='; \
     grep -F 'xdg-desktop-portal*' /etc/dnf/dnf.conf | grep -q '^exclude='
 
+# --- 13. Bundled Armada Compat (Droidspaces release) -------------------------
+# Seed into the image; armada-decky-sync installs it for the selected USERNAME.
+# Keep this after the expensive native builds so plugin updates reuse their cache.
+ARG ARMADA_COMPAT_RELEASE_BASE_URL=https://github.com/sjszero/armada-compat/releases/download
+COPY scripts/armada/configure/install-armada-compat.py /tmp/install-armada-compat.py
+RUN test -f /usr/lib/decky-loader/armada-plugin-seed.py && \
+    python3 /tmp/install-armada-compat.py --base-url "${ARMADA_COMPAT_RELEASE_BASE_URL}" && \
+    test -s /usr/share/decky-plugins/armada-compat/dist/index.js && \
+    rm -f /tmp/install-armada-compat.py
+
 RUN rm -f \
         /usr/local/sbin/install-droidspaces-usb-manager \
         /usr/local/sbin/systemd257 \
