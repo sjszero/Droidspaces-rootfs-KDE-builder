@@ -270,26 +270,39 @@ if [[ -n "${CNB_LOCAL_ASSETS_DIR:-}" ]]; then
     release_name=''
     release_body=''
     release_prerelease=false
-    mapfile -t expected_assets < <(
-        find "$local_assets_dir" -maxdepth 1 -type f \
-            \( -name '*-zh.tar.xz' -o -name '*-zh.tar.xz.part-*' \
-               -o -name '*-zh.tar.xz.zip.[0-9]*' -o -name '*-zh.tar.xz.size' \
-               -o -name '*-zh.tar.xz.parts' -o -name '*-zh.tar.xz.sha256' \
-               -o -name 'rootfs_zh.json' -o -name 'rootfs.json' \) \
-            -printf '%f\n' | sort
-    )
-    # Count images, not files: a split image contributes several parts but is
-    # still one RootFS.
-    archive_count=0
-    for asset_name in "${expected_assets[@]}"; do
-        if [[ "$asset_name" == *-zh.tar.xz || "$asset_name" == *-zh.tar.xz.sha256 ]]; then
-            archive_count=$((archive_count + 1))
-        fi
-    done
-    if [[ "$archive_count" -ne 48 || ! -f "$local_assets_dir/rootfs_zh.json" || ! -f "$local_assets_dir/rootfs.json" ]]; then
-        echo "本地 CNB 资产不完整：需要 48 个中文镜像（含分卷）及 rootfs_zh.json、rootfs.json。" >&2
+    if [[ ! -f "$local_assets_dir/rootfs_zh.json" || ! -f "$local_assets_dir/rootfs.json" ]]; then
+        echo "本地 CNB 资产缺少 rootfs_zh.json 或 rootfs.json。" >&2
         exit 1
     fi
+    archive_names="$(jq -er '
+        if type == "array" and length > 0 and all(.[]; .file | test("^[A-Za-z0-9-]+-zh$"))
+        then .[].file + ".tar.xz"
+        else error("本地 CNB 索引为空或包含无效文件名")
+        end
+    ' "$local_assets_dir/rootfs_zh.json")"
+    expected_assets=(rootfs_zh.json rootfs.json)
+    while IFS= read -r archive_name; do
+        if [[ -f "$local_assets_dir/$archive_name" ]]; then
+            expected_assets+=("$archive_name")
+        else
+            [[ -f "$local_assets_dir/$archive_name.parts" && -f "$local_assets_dir/$archive_name.sha256" ]] || {
+                echo "本地 CNB 镜像或分卷元数据缺失：$archive_name" >&2
+                exit 1
+            }
+            expected_assets+=("$archive_name.parts" "$archive_name.sha256")
+            if [[ -f "$local_assets_dir/$archive_name.size" ]]; then
+                expected_assets+=("$archive_name.size")
+            fi
+            while IFS= read -r part || [[ -n "$part" ]]; do
+                [[ -n "$part" ]] || continue
+                if [[ "$part" == */* || ( "$part" != "$archive_name.zip."* && "$part" != "$archive_name.part-"* ) ]]; then
+                    echo "无效的中文 RootFS 分卷：$part" >&2
+                    exit 1
+                fi
+                expected_assets+=("$part")
+            done < "$local_assets_dir/$archive_name.parts"
+        fi
+    done <<< "$archive_names"
 else
     echo "正在读取 GitHub Release：$RELEASE_TAG"
     github_release_json="$work_dir/github-release.json"
@@ -299,6 +312,7 @@ else
 
     release_name="$(jq -er '.name // .tag_name' "$github_release_json")"
     release_body="$(jq -r '.body // ""' "$github_release_json")"
+    published_build_id="$(sed -n 's/^- Build ID \/ 构建标识: //p' <<< "$release_body")"
     release_prerelease="$(jq -r '
         if (.prerelease | type) == "boolean" then .prerelease
         else error("prerelease is not a boolean")
@@ -308,8 +322,7 @@ else
         .assets[].name
         | select(
             $language != "zh" or
-            endswith("-zh.tar.xz") or
-            test("-zh\\.tar\\.xz\\.(part-[0-9]+|parts|sha256|size|zip\\.[0-9]{3,})$") or
+            test("-zh[.]tar[.]xz([.]part-[0-9]+|[.]zip[.][0-9]+|[.](parts|sha256|size))?$") or
             . == "rootfs_zh.json" or
             . == "rootfs.json"
           )
@@ -363,30 +376,51 @@ if [[ "${CNB_ROOTFS_LANGUAGE:-}" == zh ]]; then
         echo "中文 RootFS Release 缺少 rootfs_zh.json。" >&2
         exit 1
     }
-    # A split image has no single archive on the release, so its manifest URL
-    # must point at the .parts index (the ordered ZIP volume list) instead. Every
-    # other image keeps the plain archive URL. jq cannot stat files, so collect
-    # the split names here and pass them in.
-    split_index="$work_dir/cnb-split-images.txt"
-    ( cd "$asset_dir" && ls -1 *.tar.xz.parts 2>/dev/null | sed 's/\.parts$//' ) \
-        > "$split_index" || true
-    jq --arg base "https://cnb.cool/$CNB_RELEASE_REPOSITORY/-/releases/download/$RELEASE_TAG" \
-        --rawfile split "$split_index" '
-        ($split | split("\n") | map(select(length > 0))) as $split_images
-        | map(
-            (.file + ".tar.xz") as $whole
-            | .download_url =
-                if ($split_images | index($whole)) != null
-                then $base + "/" + $whole + ".parts"
-                else $base + "/" + $whole
-                end
-            | if .split == true then .parts_url = .download_url else . end
-          )' \
+    release_base="https://cnb.cool/$CNB_RELEASE_REPOSITORY/-/releases/download/$RELEASE_TAG"
+    release_build_id="${BUILD_ID:-}"
+    # Published filenames also identify builds made before version fields were normalized.
+    rows="$(jq -ce '
+        map(
+            if .language == "zh" and .architecture == "aarch64"
+            then (.file | capture("^(?<template>[A-Za-z]+(-[0-9]+)?)-(?<desktop>[a-z-]+)-Wayland-Droidspaces-rootfs-aarch64-(?<build_id>v[0-9]{8}-[0-9]{6})-zh$") // error("无效的中文 RootFS 文件名"))
+            else error("中文 RootFS 索引包含意外的语言或架构")
+            end
+            | .display_backend = "anland-wayland"
+        )
+    ' "$manifest")"
+    index_build_id="$(jq -er '
+        map(.build_id) | unique
+        | if length == 1 then .[0] else error("中文 RootFS 索引缺少唯一的构建 ID") end
+    ' <<< "$rows")"
+    if [[ -n "$release_build_id" && "$release_build_id" != "$index_build_id" ]]; then
+        echo "中文 RootFS 索引的构建 ID 与当前构建不一致。" >&2
+        exit 1
+    fi
+    release_build_id="$index_build_id"
+    if [[ -n "${published_build_id:-}" && "$published_build_id" != "$release_build_id" ]]; then
+        echo "中文 RootFS 索引的构建 ID 与 GitHub Release 不一致。" >&2
+        exit 1
+    fi
+    matrix="$(jq -c '{zh: .}' <<< "$rows")"
+    bash "$(dirname -- "${BASH_SOURCE[0]}")/generate-rootfs-manifests.sh" \
+        --assets "${local_assets_dir:-$asset_dir}" --matrix "$matrix" --build-id "$release_build_id" \
+        --release-url "$release_base" --output "$work_dir/verified-rootfs.json"
+    if ! jq -es '
+        def assets: map({file, size_bytes, sha256, split:(.split // false), split_format:(.split_format // null)}) | sort_by(.file);
+        (.[0] | assets) == (.[1] | assets)
+    ' "$manifest" "$work_dir/verified-rootfs.json" >/dev/null; then
+        echo "下载的中文 RootFS 与 GitHub 索引的大小或 SHA-256 不一致。" >&2
+        exit 1
+    fi
+    release_build_id="${release_build_id:-$(jq -er '.[0].version' "$manifest")}"
+    jq --arg base "$release_base" --arg version "$release_build_id" \
+        'map(.version = $version
+             | .download_url = ($base + "/" + .file + ".tar.xz" + (if .split == true then ".parts" else "" end))
+             | if .split == true then .parts_url = .download_url else . end)' \
         "$manifest" > "$manifest.tmp"
     mv "$manifest.tmp" "$manifest"
     jq . "$manifest" > "$asset_dir/rootfs.json.tmp"
     mv "$asset_dir/rootfs.json.tmp" "$asset_dir/rootfs.json"
-    release_build_id="${BUILD_ID:-$(jq -er '.[0].version' "$manifest")}"
     release_build_time="${BUILD_TIME:-$(jq -er '.[0].build_date' "$manifest")}"
     release_body+=$'\n\n### 构建信息\n\n'
     release_body+="- 构建标识：$release_build_id"$'\n'
@@ -436,7 +470,7 @@ upload_index=0
 for asset_name in "${expected_assets[@]}"; do
     expected_asset_names["$asset_name"]=1
     asset_path="$asset_dir/$asset_name"
-    asset_size="$(stat --format='%s' "$asset_path")"
+    asset_size="$(stat --dereference --format='%s' "$asset_path")"
     upload_asset_names[$upload_index]="$asset_name"
     upload_asset_paths[$upload_index]="$asset_path"
     upload_asset_sizes[$upload_index]="$asset_size"
