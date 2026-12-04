@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Install repository-pinned Armada inputs after verifying the complete bundle."""
 import argparse
+import errno
 import hashlib
 from io import BytesIO
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
 import stat
 import tempfile
 import zipfile
@@ -89,12 +91,25 @@ def install(bundle, root):
                 destination.write_bytes(data)
                 destination.chmod(manifest["files"][name]["mode"])
             previous = Path(temporary) / "previous"
+            copied_previous = False
             if target.exists():
-                target.rename(previous)
+                try:
+                    target.rename(previous)
+                except OSError as error:
+                    if error.errno != errno.EXDEV:
+                        raise
+                    # OverlayFS lower/merged directories may not support rename.
+                    # Finish the backup before removing any original content.
+                    shutil.copytree(target, previous, symlinks=True)
+                    copied_previous = True
             try:
+                if copied_previous:
+                    shutil.rmtree(target)
                 stage.rename(target)
             except OSError:
                 if previous.exists():
+                    if target.exists():
+                        shutil.rmtree(target)
                     previous.rename(target)
                 raise
     for name, data in files.items():

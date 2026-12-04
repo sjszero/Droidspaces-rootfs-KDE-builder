@@ -1,6 +1,7 @@
 """Regression coverage for pinned image inputs, socket peers and game defaults."""
 import ast
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -68,6 +69,96 @@ class PinnedInputsTests(unittest.TestCase):
         self.install("control")
         actual = {p.relative_to(self.root).as_posix() for p in target.rglob("*") if p.is_file()}
         self.assertEqual(actual, set(manifest["files"]))
+
+    def old_plugin(self, name="control"):
+        target = self.root / f"usr/share/decky-plugins/armada-{name}"
+        target.mkdir(parents=True)
+        old = target / "obsolete.py"
+        old.write_bytes(b"old plugin")
+        old.chmod(0o640)
+        (target / "old-link").symlink_to("obsolete.py")
+        return target
+
+    def plugin_snapshot(self, target):
+        return {p.relative_to(target).as_posix():
+                ("symlink", os.readlink(p)) if p.is_symlink() else
+                ("file", p.read_bytes(), p.stat().st_mode & 0o777)
+                for p in target.rglob("*") if p.is_symlink() or p.is_file()}
+
+    def overlay_rename(self, target, fail_stage=False):
+        rename = Path.rename
+        def invoke(source, destination):
+            if source == target:
+                raise OSError(errno.EXDEV, "Invalid cross-device link", str(source))
+            if fail_stage and source.name == "new" and Path(destination) == target:
+                raise OSError(errno.EIO, "injected stage rename failure")
+            return rename(source, destination)
+        return invoke
+
+    def test_lower_layer_plugin_directory_is_replaced(self):
+        for name in ("control", "compat"):
+            with self.subTest(bundle=name):
+                target = self.old_plugin(name)
+                with patch.object(Path, "rename", self.overlay_rename(target)):
+                    manifest = self.install(name)
+                self.assertFalse((target / "obsolete.py").exists())
+                self.assertFalse((target / "old-link").is_symlink())
+                actual = {p.relative_to(self.root).as_posix() for p in target.rglob("*") if p.is_file()}
+                self.assertEqual(actual, set(manifest["files"]))
+                for relative, expected in manifest["files"].items():
+                    self.assertEqual((self.root / relative).stat().st_mode & 0o777, expected["mode"])
+                self.assertEqual(list(target.parent.glob(".armada-pinned-*")), [])
+
+    def test_lower_layer_plugin_is_restored_if_stage_rename_fails(self):
+        target = self.old_plugin()
+        before = self.plugin_snapshot(target)
+        with patch.object(Path, "rename", self.overlay_rename(target, fail_stage=True)):
+            with self.assertRaisesRegex(OSError, "stage rename failure"):
+                self.install("control")
+        self.assertEqual(self.plugin_snapshot(target), before)
+        self.assertEqual(list(target.parent.glob(".armada-pinned-*")), [])
+
+    def test_failed_lower_layer_backup_keeps_original(self):
+        target = self.old_plugin()
+        before = self.plugin_snapshot(target)
+        with patch.object(Path, "rename", self.overlay_rename(target)):
+            with patch.object(INSTALL.shutil, "copytree", side_effect=OSError(errno.ENOSPC, "backup full")):
+                with self.assertRaisesRegex(OSError, "backup full"):
+                    self.install("control")
+        self.assertEqual(self.plugin_snapshot(target), before)
+        self.assertEqual(list(target.parent.glob(".armada-pinned-*")), [])
+
+    def test_partial_lower_layer_removal_restores_original(self):
+        target = self.old_plugin()
+        before = self.plugin_snapshot(target)
+        rmtree = shutil.rmtree
+        injected = []
+        def interrupted(path, *args, **kwargs):
+            if Path(path) == target and not injected:
+                injected.append(True)
+                (target / "obsolete.py").unlink()
+                raise OSError(errno.EIO, "injected removal failure")
+            return rmtree(path, *args, **kwargs)
+        with patch.object(Path, "rename", self.overlay_rename(target)):
+            with patch.object(INSTALL.shutil, "rmtree", interrupted):
+                with self.assertRaisesRegex(OSError, "removal failure"):
+                    self.install("control")
+        self.assertEqual(injected, [True])
+        self.assertEqual(self.plugin_snapshot(target), before)
+        self.assertEqual(list(target.parent.glob(".armada-pinned-*")), [])
+
+    def test_non_exdev_backup_error_is_not_hidden(self):
+        target = self.old_plugin()
+        before = self.plugin_snapshot(target)
+        rename = Path.rename
+        def denied(source, destination):
+            if source == target:
+                raise PermissionError(errno.EACCES, "backup denied")
+            return rename(source, destination)
+        with patch.object(Path, "rename", denied):
+            with self.assertRaisesRegex(PermissionError, "backup denied"):
+                self.install("control")
+        self.assertEqual(self.plugin_snapshot(target), before)
 
     def test_corrupt_archive_is_rejected_before_writes(self):
         bundle = self.copy_bundle()

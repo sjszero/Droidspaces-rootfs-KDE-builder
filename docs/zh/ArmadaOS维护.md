@@ -1169,3 +1169,28 @@ StS2（Steam AppID `2868840`）在 box64 下启动时，RitsuLib 的 Harmony pat
 ### 仍未验证的部分
 
 本轮未将正式 ZIP 重新部署到运行容器，未重启 Steam / Decky / 图形服务；此前游戏和 UI 证据属于前节的开发包。本轮正式包证据覆盖软件门禁与隔离安装。完整 RootFS / Podman 镜像构建仍按用户要求排除；冷启动顺序、原生部署、跨设备支持、完整战斗、实体输入、可信 FPS 与游戏画面取证均未新增结论。
+
+## 2026-12-04 构建回归修复：OverlayFS 旧插件目录替换返回 EXDEV
+
+### 现象与取证
+
+- GitHub Actions `47293588361`（main 提交 `2575de3`）已明确结束为 failure。ArmadaOS/kde 构建在 Dockerfile 第 277 行、customizer 第 13/128 步退出，最终为 `Process completed with exit code 1`。
+- runtime 的 9 个文件已安装成功；随后 Control 安装失败：`[Errno 18] Invalid cross-device link`，源目录为 `/usr/share/decky-plugins/armada-control`，目标为同级临时目录中的 `previous`。失败发生在安装脚本的旧目录备份 `target.rename(previous)`，尚未进入后续 box64 适配和原生编译。
+
+### 根因与修复
+
+- OverlayFS 的 lower / merged 目录在未启用目录重定向时，即使源与目标位于同一挂载，也可能拒绝 rename 并返回 EXDEV。此前在普通隔离目录中的重放没有覆盖这一镜像层语义，不能替代容器存储驱动验证。
+- `install-pinned-armada.py` 保留正常的 rename 路径，仅遇 EXDEV 时先完整复制旧目录到临时备份（保留 symlink），再删除原目录并接入已验证的新目录。其他错误原样上抛；暂存目录接入失败或旧目录移除中断时，尝试清理残留并从备份恢复。坏包与目的地校验仍在任何安装写入之前完成。
+- 新增 5 项回归测试，覆盖 Control / Compat 的 EXDEV 替换、暂存 rename 失败回滚、备份空间不足、旧目录部分移除失败回滚，以及非 EXDEV 错误不被吞掉。修复前 EXDEV 回归对两个插件均失败，修复后完整测试 `29/29` 通过。
+
+### 实际构建与运行验证
+
+- 在当前 ArmadaOS 容器内使用 sudo rootful Podman（独立缓存 storage），显式设置 `overlay.mountopt=nodev,redirect_dir=off`。rootless 的既有 newuidmap 限制仍在；本轮 rootful Podman 实际 build / run 可用，未改系统容器配置。
+- 使用从本机 Python 运行时构造的最小 scratch 镜像，先把旧 Control / Compat 放入下层，再运行安装脚本。旧脚本实际构建返回 1，重现与 Actions 相同的 EXDEV；不是仅靠 mock 模拟。
+- 修复脚本实际构建返回 0；连续两个 RUN 层均先确认下层目录 rename 返回 EXDEV，再完成 runtime 9、Control 44、Compat 32，共 85 个固定输入文件的安装和逐文件内容 / 权限核对。镜像 `localhost/armada-pinned-fixed:47293588361` 成功生成。
+- 对该镜像执行 `podman run --rm`，退出码为 0，校验返回 `ok=true / files=85 / version=0.0.2 / target=droidspaces`；旧文件和旧 symlink 均未残留。测试使用 `--isolation=chroot` 的构建执行器，验证的是 OverlayFS 文件替换语义。
+- 所有证据在 `~/.cache/armada-builder-ci-47293588361/`：`failed-log.log`、`regression-before.log`、`regression-after.log`、`podman-before.log`、`podman-fixed-build.log`、`podman-fixed-run.log`、`podman-verification.json`。构建上下文与原文件备份也保留在该目录。
+
+### 仍未验证的部分
+
+本轮验证了 Actions 的直接失败点及其修复，未重新运行完整 ArmadaOS RootFS workflow，不能把后续全部构建步骤记为通过。修复按用户指令创建本地提交，尚未推送；未改已发布的 Compat v0.0.2 资产，未重启 Steam、Decky 或图形会话。
