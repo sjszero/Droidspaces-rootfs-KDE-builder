@@ -1,21 +1,22 @@
+diff --git a/src/elfs/elfloader.c b/src/elfs/elfloader.c
+index 18777f585..3a59403a4 100644
 --- a/src/elfs/elfloader.c
 +++ b/src/elfs/elfloader.c
-@@ -1831,46 +1831,52 @@
+@@ -1946,48 +1946,52 @@ void ResetSpecialCaseMainElf(elfheader_t* h)
  }
- 
- 
+
+
 -void CreateMemorymapFile(box64context_t* context, int fd)
--{
++int CreateMemorymapFile(box64context_t* context, FILE* out)
+ {
 -    // this will tranform current memory map
 -    // by anotating anonymous entry that belong to emulated elf
 -    // also anonymising current stack
 -    // and setting emulated stack as the current one
-+int CreateMemorymapFile(box64context_t* context, FILE* out)
-+{
 +    FILE* maps = fopen("/proc/self/maps", "r");
 +    if(!maps)
 +        return -1;
- 
+
      char* line = NULL;
 -    size_t len = 0;
 -    char buff[1024];
@@ -33,9 +34,11 @@
 -            elfheader_t* h = FindElfAddress(my_context, start);
 -            int l = strlen(line);
 -            if(h && l<73) {
+-                line[strcspn(line, "\n")] = '\0';
 -                sprintf(buff, "%s%*s\n", line, 74-l, h->name);
 -                dummy = write(fd, buff, strlen(buff));
 -            } else if(start==(uintptr_t)my_context->stack) {
+-                line[strcspn(line, "\n")] = '\0';
 -                sprintf(buff, "%s%*s\n", line, 74-l, "[stack]");
 -                dummy = write(fd, buff, strlen(buff));
 -            } else if (strstr(line, "[stack]")) {
@@ -46,11 +49,6 @@
 -                dummy = write(fd, line, strlen(line));
 -            } else {
 -                dummy = write(fd, line, strlen(line));
--            }
--        }
--    }
--    fclose(f);
--    (void)dummy;
 +        int header_len = 0;
 +        // Skip permissions, offset, device and inode, leaving the pathname (if any).
 +        if(sscanf(line, "%zx-%zx %*s %*s %*s %*s%n", &start, &end, &header_len) != 2 || !header_len) {
@@ -76,23 +74,27 @@
 +                }
 +                fprintf(out, "%s\n", name);
 +                continue;
-+            }
+             }
 +        } else if(!strcmp(path, "[stack]\n")) {
 +            fprintf(out, "%.*s\n", header_len, line);
 +            continue;
-+        }
+         }
 +        fputs(line, out);
-+    }
+     }
+-    fclose(f);
+-    (void)dummy;
 +    int failed = ferror(maps) || ferror(out);
 +    free(line);
 +    fclose(maps);
 +    return failed ? -1 : 0;
  }
- 
+
  void ElfAttachLib(elfheader_t* head, library_t* lib)
+diff --git a/src/include/elfloader.h b/src/include/elfloader.h
+index 01fc3e63b..ca140f700 100644
 --- a/src/include/elfloader.h
 +++ b/src/include/elfloader.h
-@@ -74,7 +74,7 @@
+@@ -76,7 +76,7 @@ uint32_t GetTLSSize(elfheader_t* h);
  void* GetTLSPointer(x64emu_t* emu, elfheader_t* h);
  void* GetDTatOffset(x64emu_t* emu, unsigned long int index, unsigned long int offset);
  void ResetSpecialCaseMainElf(elfheader_t* h);
@@ -101,9 +103,11 @@
  void* GetDynamicSection(elfheader_t* h);
  void* GetLoadedDynamicSection(elfheader_t* h);
  void PatchLoadedDynamicSection(elfheader_t* h);
+diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
+index 72a8c5d12..8299529c4 100644
 --- a/src/wrapped/wrappedlibc.c
 +++ b/src/wrapped/wrappedlibc.c
-@@ -2268,14 +2268,46 @@
+@@ -2925,13 +2925,42 @@ static int shm_unlink(const char *name) {
  #define TMP_CPUTOPO "box64_tmpcputopo%d"
  #define TMP_CLOCKSOURCE "box64_tmpclocksource"
  #endif
@@ -113,6 +117,7 @@
  #define TMP_CPUCACHE_ASSOC "box64_cpucacheassoc"
  #define TMP_CPUCACHE_COHER "box64_cpucachecoher"
  #define TMP_CPUCACHE_SIZE "box64_cpucachesize"
+
 +static int open_guest_maps(x64emu_t* emu, const char* path, int flags)
 +{
 +    if((flags & ~(O_CLOEXEC | O_LARGEFILE | O_NONBLOCK)) || !isProcSelf(path, "maps"))
@@ -143,44 +148,37 @@
 +    return fd;
 +}
 +
- EXPORT int32_t my_open(x64emu_t* emu, void* pathname, int32_t flags, uint32_t mode)
- {
-+    int maps = open_guest_maps(emu, pathname, flags);
-+    if(maps >= 0)
-+        return maps;
-     if(isProcSelf((const char*) pathname, "cmdline")) {
-         // special case for self command line...
-         #if 0
-@@ -2419,6 +2451,9 @@
- 
- EXPORT int32_t my_open64(x64emu_t* emu, void* pathname, int32_t flags, uint32_t mode)
- {
-+    int maps = open_guest_maps(emu, pathname, flags);
-+    if(maps >= 0)
-+        return maps;
-     if(isProcSelf((const char*)pathname, "cmdline")) {
-         // special case for self command line...
-         #if 0
-@@ -2525,14 +2560,14 @@
-     if(isProcSelf((const char*)path, "exe")) {
-         return fopen64(emu->context->fullpath, mode);
+ enum {
+     FOPEN_TYPE = 0,
+     FOPEN64_TYPE,
+@@ -2981,13 +3010,23 @@ int32_t open_special_case(x64emu_t* emu, void* pathname, int32_t flags, uintptr_
+         return shm_fdopen(tmp, fopen_mode, type, file);
      }
--    if(isProcSelf(path, "maps")) {
+     if(isProcSelf(pathname, "maps")) {
 -        // special case for self memory map
 -        int tmp = shm_open(TMP_MEMMAP, O_RDWR | O_CREAT, S_IRWXU);
--        if(tmp<0) return fopen64(path, mode); // error fallback
+-        if(tmp<0) return open_func_fallback(pathname, flags, open_mode, fopen_mode, type, file);
 -        shm_unlink(TMP_MEMMAP);    // remove the shm file, but it will still exist because it's currently in use
 -        CreateMemorymapFile(emu->context, tmp);
 -        lseek(tmp, 0, SEEK_SET);
--        return fdopen(tmp, mode);
-+    if(mode[0] == 'r' && !strchr(mode, '+')) {
-+        int maps = open_guest_maps(emu, path, strchr(mode, 'e') ? O_RDONLY | O_CLOEXEC : O_RDONLY);
-+        if(maps >= 0) {
-+            FILE* f = fdopen(maps, mode);
-+            if(!f)
+-        return shm_fdopen(tmp, fopen_mode, type, file);
++        int is_file = type == FOPEN_TYPE || type == FOPEN64_TYPE;
++        if(is_file && (fopen_mode[0] != 'r' || strchr(fopen_mode, '+')))
++            return open_func_fallback(pathname, flags, open_mode, fopen_mode, type, file);
++        int maps_flags = is_file ? (strchr(fopen_mode, 'e') ? O_RDONLY | O_CLOEXEC : O_RDONLY) : flags;
++        int maps = open_guest_maps(emu, pathname, maps_flags);
++        if(maps < 0)
++            return open_func_fallback(pathname, flags, open_mode, fopen_mode, type, file);
++        if(is_file) {
++            *file = fdopen(maps, fopen_mode);
++            if(!*file) {
++                int saved_errno = errno;
 +                close(maps);
-+            return f;
++                errno = saved_errno;
++            }
++            return 0;
 +        }
++        return maps;
      }
      #ifndef NOALIGN
-     if(strcmp(path, "/proc/cpuinfo")==0) {
+     if(strcmp((const char*)pathname, "/proc/cpuinfo")==0) {

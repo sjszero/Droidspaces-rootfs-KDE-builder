@@ -1,6 +1,6 @@
 # box64-armada
 
-The complete x86-64 runtime for an ArmadaOS container: box64 0.4.4 built with the
+The complete x86-64 runtime for an ArmadaOS container: box64 0.4.5 development snapshot built with the
 arm64 dynarec, the tuned `box64.box64rc` measured on this hardware, the x86-64
 libraries box64 cannot wrap onto the host, the `binfmt_misc` registration, and the
 "box64 (Armada)" Steam compatibility tool.
@@ -8,7 +8,7 @@ libraries box64 cannot wrap onto the host, the `binfmt_misc` registration, and t
 ## Install
 
 ```sh
-sudo dnf install --nogpgcheck ./box64-armada-0.4.4-1.fc44.aarch64.rpm
+sudo dnf install --nogpgcheck ./box64-armada-0.4.5-1.20261203git76a690cf6.fc44.aarch64.rpm
 ```
 
 The package replaces Fedora's `box64` 0.3.6 and `box64-data` (same paths, older
@@ -19,7 +19,7 @@ packages are left alone; this package only makes sure box64 wins the x86-64
 Verify:
 
 ```sh
-box64 --version                     # Box64 arm64 v0.4.4 ... with Dynarec
+box64 --version                     # Box64 arm64 v0.4.5 ... with Dynarec
 systemctl status box64-binfmt       # active (exited)
 cat /proc/sys/fs/binfmt_misc/box64  # enabled, interpreter /usr/bin/box64
 ```
@@ -38,7 +38,7 @@ Proton (`proton-cachyos-…-arm64` here), and native aarch64 game containers
 
 | Path | What |
 |---|---|
-| `/usr/bin/box64` | the emulator (upstream commit `2f130fa`, `RelWithDebInfo`, stripped) |
+| `/usr/bin/box64` | the emulator (upstream commit `76a690cf67cc`, `RelWithDebInfo`, stripped) |
 | `/etc/box64.box64rc` | tuned dynarec settings; every value has its measurement in the comments |
 | `/usr/lib/box64-x86_64-linux-gnu/` | libstdc++, libgcc, ICU, libcurl/libnghttp2/libnghttp3/libssh2 — the path box64 hardcodes |
 | `/usr/libexec/armada/box64-binfmt` | mounts `binfmt_misc` and registers box64 last, so it beats FEX's handler whatever the boot order |
@@ -87,10 +87,10 @@ automatically — `sudo dnf install box64 box64-data` puts 0.3.6 back.
 装完即用，不用重建容器：
 
 ```sh
-sudo dnf install --nogpgcheck ./box64-armada-0.4.4-1.fc44.aarch64.rpm
+sudo dnf install --nogpgcheck ./box64-armada-0.4.5-1.20261203git76a690cf6.fc44.aarch64.rpm
 ```
 
-包含：box64 0.4.4（arm64 dynarec）、实测调优的 `/etc/box64.box64rc`、x86-64
+包含：box64 0.4.5 开发快照 (arm64 dynarec)、实测调优的 `/etc/box64.box64rc`、x86-64
 库集、`binfmt_misc` 注册、Steam 兼容层 **box64 (Armada)**。
 
 用游戏时：重启一次 Steam → 游戏属性 → 兼容性 → 选 **box64 (Armada)** → 启动。

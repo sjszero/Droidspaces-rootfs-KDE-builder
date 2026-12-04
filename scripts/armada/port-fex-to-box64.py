@@ -25,11 +25,14 @@ so every game Steam launches keeps box64. The FEX side of the image is built by
 scripts/armada/fex and is what runs the 32-bit Steam client itself.
 """
 
+import ast
 import json
 import os
 import pathlib
 import re
+import shutil
 import sys
+import tempfile
 
 PLUGIN = pathlib.Path(os.environ.get('ARMADA_PLUGIN_DIR',
                                      '/usr/share/decky-plugins/armada-control'))
@@ -192,7 +195,7 @@ NEW_FUNCS = '''def load_box64_contract():
     return contract
 
 
-def cache_dir(name):'''
+'''
 
 
 FEX_PROFILE_CONTRACT = {
@@ -472,34 +475,35 @@ def port_fex_presets(failures):
             1,
         ),
     ], failures)
-    edit(CONFIG, [
-        (
-            'fex imports',
-            'from .tweaks import (\n'
-            '    box64_profile_labels,\n'
-            '    load_box64_contract,\n',
-            'from .tweaks import (\n'
-            '    box64_profile_labels,\n'
-            '    fex_profile_labels,\n'
-            '    load_box64_contract,\n'
-            '    load_fex_contract,\n',
-            1,
-        ),
-        (
-            'fex contract load',
-            '    box64_contract = load_box64_contract()\n',
-            '    box64_contract = load_box64_contract()\n'
-            '    fex_contract = load_fex_contract()\n',
-            1,
-        ),
-        (
-            'fex profiles key',
-            '        # kept for a cached frontend that still reads the old key\n'
-            '        "fexProfiles": box64_profile_labels(box64_contract),\n',
-            '        "fexProfiles": fex_profile_labels(fex_contract),\n',
-            1,
-        ),
-    ], failures)
+    if '"fexProfiles": fex_profile_labels(load_fex_contract()),' not in CONFIG.read_text(encoding='utf-8'):
+        edit(CONFIG, [
+            (
+                'fex imports',
+                'from .tweaks import (\n'
+                '    box64_profile_labels,\n'
+                '    load_box64_contract,\n',
+                'from .tweaks import (\n'
+                '    box64_profile_labels,\n'
+                '    fex_profile_labels,\n'
+                '    load_box64_contract,\n'
+                '    load_fex_contract,\n',
+                1,
+            ),
+            (
+                'fex contract load',
+                '    box64_contract = load_box64_contract()\n',
+                '    box64_contract = load_box64_contract()\n'
+                '    fex_contract = load_fex_contract()\n',
+                1,
+            ),
+            (
+                'fex profiles key',
+                '        # kept for a cached frontend that still reads the old key\n'
+                '        "fexProfiles": box64_profile_labels(box64_contract),\n',
+                '        "fexProfiles": fex_profile_labels(fex_contract),\n',
+                1,
+            ),
+        ], failures)
     try:
         text = DIST.read_text(encoding='utf-8')
     except OSError:
@@ -643,6 +647,7 @@ def ensure_preset_defaults():
 
 def edit(path, pairs, failures):
     text = path.read_text(encoding='utf-8')
+    before = len(failures)
     for label, old, new, expected in pairs:
         found = text.count(old)
         # Several anchors are a prefix of their own replacement (the FEX constants after
@@ -663,7 +668,8 @@ def edit(path, pairs, failures):
             continue
         text = text.replace(old, new)
         print(f'ok  {path.name}: {label}')
-    path.write_text(text, encoding='utf-8')
+    if len(failures) == before:
+        path.write_text(text, encoding='utf-8')
 
 
 def port_tweaks(failures):
@@ -725,39 +731,35 @@ def port_tweaks(failures):
 
 
 def port_config(failures):
+    text = CONFIG.read_text(encoding='utf-8')
+    if '"fexProfiles": fex_profile_labels(load_fex_contract()),' in text:
+        # Control v2: retain all factory-default and lazy-section APIs.
+        edit(CONFIG, [
+            ('box64 imports',
+             'from .tweaks import (\n    fex_profile_labels,\n',
+             'from .tweaks import (\n    box64_profile_labels,\n'
+             '    load_box64_contract,\n    fex_profile_labels,\n', 1),
+            ('box64 profiles key',
+             '        "fexProfiles": fex_profile_labels(load_fex_contract()),\n',
+             '        "fexProfiles": fex_profile_labels(load_fex_contract()),\n'
+             '        "box64Profiles": box64_profile_labels(load_box64_contract()),\n', 1),
+        ], failures)
+        return
     edit(CONFIG, [
-        (
-            'imports',
-            'from .tweaks import (\n'
-            '    fex_profile_labels,\n'
-            '    load_env_presets,\n'
-            '    load_fex_contract,\n'
-            '    load_tweaks,\n'
-            '    turnip_drivers,\n'
-            ')\n',
-            'from .tweaks import (\n'
-            '    box64_profile_labels,\n'
-            '    load_box64_contract,\n'
-            '    load_env_presets,\n'
-            '    load_tweaks,\n'
-            '    turnip_drivers,\n'
-            ')\n',
-            1,
-        ),
-        (
-            'contract load',
-            '    fex_contract = load_fex_contract()\n',
-            '    box64_contract = load_box64_contract()\n',
-            1,
-        ),
-        (
-            'profiles key',
-            '        "fexProfiles": fex_profile_labels(fex_contract),\n',
-            '        "box64Profiles": box64_profile_labels(box64_contract),\n'
-            '        # kept for a cached frontend that still reads the old key\n'
-            '        "fexProfiles": box64_profile_labels(box64_contract),\n',
-            1,
-        ),
+        ('imports',
+         '    fex_profile_labels,\n',
+         '    box64_profile_labels,\n', 1),
+        ('contract import',
+         '    load_fex_contract,\n',
+         '    load_box64_contract,\n', 1),
+        ('contract load',
+         '    fex_contract = load_fex_contract()\n',
+         '    box64_contract = load_box64_contract()\n', 1),
+        ('profiles key',
+         '        "fexProfiles": fex_profile_labels(fex_contract),\n',
+         '        "box64Profiles": box64_profile_labels(box64_contract),\n'
+         '        # kept for a cached frontend that still reads the old key\n'
+         '        "fexProfiles": box64_profile_labels(box64_contract),\n', 1),
     ], failures)
 
 
@@ -855,15 +857,32 @@ NEW_CALL = '''        contract = load_box64_contract()
         apply_box64(settings, game_id, contract["profiles"], os.environ)'''
 
 
+def replace_functions(text, names, replacement, failures):
+    """Replace exactly the named top-level functions, preserving new helpers."""
+    nodes = [node for node in ast.parse(text).body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    selected = [node for node in nodes if node.name in names]
+    if [node.name for node in selected] != list(names):
+        failures.append(f'launcher functions: expected {names}, found '
+                        f'{tuple(node.name for node in selected)}')
+        return text
+    first, last = selected[0].lineno, selected[-1].end_lineno
+    if any(first <= node.lineno <= last and node.name not in names for node in nodes):
+        failures.append(f'launcher functions: unexpected helper between {names}')
+        return text
+    lines = text.splitlines(keepends=True)
+    return ''.join(lines[:first - 1]) + replacement.rstrip() + '\n' + ''.join(lines[last:])
+
+
 def port_launcher(failures):
     text = LAUNCH.read_text(encoding='utf-8')
     if 'def apply_box64(' in text:
         print('ok  launcher: already ported, skipped')
         return
+    before = len(failures)
     for label, old, new in (
         ('header', OLD_HEADER, NEW_HEADER),
         ('constants', OLD_CONST, NEW_CONST),
-        ('thunk constants', OLD_THUNKS, NEW_THUNKS),
         ('main call', OLD_CALL, NEW_CALL),
     ):
         if text.count(old) != 1:
@@ -872,29 +891,22 @@ def port_launcher(failures):
             text = text.replace(old, new)
             print(f'ok  launcher: {label}')
 
-    text, count = re.subn(r'def load_fex_contract\(\):.*?def cache_dir\(name\):',
-                          lambda _m: NEW_FUNCS, text, flags=re.S)
-    if count != 1:
-        failures.append(f'launcher functions: substituted {count}')
-    else:
-        print('ok  launcher: contract/thunk functions replaced')
-
-    # A lambda replacement keeps re from interpreting the backslash escapes in
-    # NEW_APPLY: passing it as a template would turn "\n".join(...) into a real
-    # newline and break the function body.
-    text, count = re.subn(r'def resolve_fex_config\(settings, profiles\):.*?def inject_x86_protocol_libs\(\):',
-                          lambda _m: NEW_APPLY, text, flags=re.S)
-    if count != 1:
-        failures.append(f'launcher apply: substituted {count}')
-    else:
-        print('ok  launcher: apply_fex -> apply_box64')
+    # Replace named functions only: newer Freedom launchers put Steam thunk DB
+    # helpers between load_fex_contract and cache_dir. A range regex deleted
+    # those helpers while leaving their main() call behind.
+    text = replace_functions(text, ('load_fex_contract',), NEW_FUNCS, failures)
+    replacement = NEW_APPLY.removesuffix('def inject_x86_protocol_libs():')
+    text = replace_functions(text, ('resolve_fex_config', 'apply_fex'),
+                             replacement, failures)
 
     if 'import re\n' not in text:
         text = text.replace('import pathlib\n', 'import pathlib\nimport re\n', 1)
         print('ok  launcher: import re')
 
+    if len(failures) != before:
+        return
+    compile(text, str(LAUNCH), 'exec')
     LAUNCH.write_text(text, encoding='utf-8')
-    compile(LAUNCH.read_text(encoding='utf-8'), str(LAUNCH), 'exec')
     print('ok  launcher: compiles')
 
 
@@ -937,7 +949,7 @@ def verify_embedded_code():
         compile(prelude + blob, name, 'exec')
 
 
-def main():
+def port():
     verify_embedded_code()
     if not PLUGIN.is_dir():
         print('port-fex-to-box64: decky plugin missing; nothing to port')
@@ -986,6 +998,39 @@ def main():
         return 1
     print('port-fex-to-box64: FEX plumbing replaced with box64')
     return 0
+
+
+def main():
+    """Validate the entire port in staging; mismatches leave the image intact."""
+    if not PLUGIN.is_dir():
+        return port()
+    names = ('TWEAKS', 'CONFIG', 'DIST', 'LAUNCH', 'DEFAULTS', 'PROFILES', 'FEX_PROFILES')
+    originals = {name: globals()[name] for name in names}
+    with tempfile.TemporaryDirectory(prefix='.armada-box64-port-', dir=PLUGIN.parent) as tmp:
+        staging = pathlib.Path(tmp)
+        try:
+            for name, source in originals.items():
+                target = staging / name / source.name
+                target.parent.mkdir(parents=True)
+                if source.exists():
+                    shutil.copy2(source, target)
+                globals()[name] = target
+            result = port()
+            if result:
+                print('port-fex-to-box64: validation failed; no files changed', file=sys.stderr)
+                return result
+            for name in ('TWEAKS', 'CONFIG', 'LAUNCH'):
+                compile(globals()[name].read_text(encoding='utf-8'), str(originals[name]), 'exec')
+            for name in ('DEFAULTS', 'PROFILES', 'FEX_PROFILES'):
+                json.loads(globals()[name].read_text(encoding='utf-8'))
+            # Keep original file modes/owners; only validated content is copied.
+            for name, destination in originals.items():
+                source = globals()[name]
+                if source.is_file() and (not destination.exists() or source.read_bytes() != destination.read_bytes()):
+                    shutil.copyfile(source, destination)
+            return 0
+        finally:
+            globals().update(originals)
 
 
 if __name__ == '__main__':

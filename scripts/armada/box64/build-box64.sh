@@ -13,10 +13,8 @@
 set -eu
 
 REPOSITORY=${BOX64_REPOSITORY:-https://github.com/ptitSeb/box64.git}
-# Pinned: this is the revision the image was built and tested against. Bump it
-# only together with a rebuild and a run of an actual .NET game, because the
-# dynarec opcode coverage is what decides whether games start at all.
-COMMIT=${BOX64_COMMIT:-2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a}
+# Keep the default commit aligned with ArmadaOS.Dockerfile and the RPM spec.
+COMMIT=${BOX64_COMMIT:-76a690cf67ccdfd45900751873d972954001b12c}
 CACHE=${CACHE:-/var/tmp/box64-build}
 JOBS=${JOBS:-$(nproc)}
 INSTALL=0
@@ -125,14 +123,7 @@ for patch_file in "$PATCH_DIR"/*.patch; do
     echo "applied: $patch_name"
 done
 
-# NOGIT keeps the runtime banner free of a `git describe` that would fail here.
-# BOX32 adds the i386 front end: without it box64 can only load x86_64 guests,
-# and the Steam client people actually run here is a 32-bit binary
-# (ubuntu12_32/steam, e_machine 3). Upstream labels the option experimental, but
-# measured on this image it starts the client and survives its copy relocations;
-# patches/box32-sched-cpualloc.patch covers the two glibc symbols box64 leaves
-# unexported, which otherwise abort the guest's PLT resolver with
-#   [BOX32] Error: PltResolver32: Symbol __sched_cpualloc ... not found
+# BOX32 is required for i386 guests, including the Steam client.
 rm -rf "$BUILD"
 cmake -S "$SRC" -B "$BUILD" \
     -DARM_DYNAREC=ON \

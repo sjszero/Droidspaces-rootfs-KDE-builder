@@ -1008,3 +1008,164 @@ StS2（Steam AppID `2868840`）在 box64 下启动时，RitsuLib 的 Harmony pat
 ### 未验证范围
 
 本轮只验证隔离目录中的安装及真实同步 helper，没有替换运行中的 `0.0.0-dev`，也没有重启 Decky、Steam 或图形会话。完整 ArmadaOS RootFS 尚未重建，首次冷启动及 Decky 中的 UI 加载仍待新镜像实测；当前容器的 rootless Podman 因 `newuidmap: Operation not permitted` 无法启动。仓库改动尚未 commit / push。
+
+
+## 2026-12-03 将 ~/anland 内容同步到 legacy 并重建 Gamescope
+
+### 现象与处理
+
+此前把 `/usr/local/src/anland` 切到了 `sjs`，与“保留 legacy 分支、按 `~/anland` 更新内容”的要求不符。已恢复 `legacy` 分支，HEAD 仍为 `dfa23cd2dc8a132148e8ab053c762dde2454884b`，把索引和工作树同步到 `~/anland` 的树 `67684c9b419f34db9c2cf7137b4ff935367d74f4`。当前变更为 254 个文件（+18,277/−6,553），留在暂存区，未提交。
+
+### 构建障碍与绕行
+
+镜像助手的 DNF 依赖安装被 `exclude=...mesa*` 阻挡：`wlroots0.18-devel` 依赖 `pkgconfig(gbm)`，而 GBM 开发包被排除。直接清除排除会选择升级 Mesa 图形运行时，因此没有执行该方案。经 `--assumeno` 核对，把 Mesa GBM、PipeWire 和 dav1d 开发包固定到与现有运行库匹配的版本后，事务新增 45 个包、升级现存包 0 个。安装前后 `/usr/bin/gamescope` 及 GBM/EGL/GL 运行库 SHA-256 均未变化；安装的 45 个新包中，构建后用 `rpm -e --test` 验证并移除了 `mesa-libgbm-devel` 与 `wlroots0.18-devel`，随后恢复原镜像私有 GBM 开发文件，`pkg-config --modversion gbm` 仍为 `27.0.0-devel`。其余构建依赖保留在容器内。
+
+### 实测结果
+
+用缓存内已校验的 Gamescope `afd6eac`、Terra 配方 `23ec8c9` 和 Armada 补丁集 `be6fc78`，以普通 Gold 用户运行 `producers/gamescope/ArmadaOS_v5/build.sh`。aarch64 构建使用 8 个并行任务，320 秒结束，748 个 Ninja 目标完成；Meson 测试 80/80 通过，RPM 摘要校验通过。已安装 `terra-gamescope`、`terra-gamescope-libs` 和 `terra-gamescope-anland-session`，版本均为 `1:3.16.31^1-1.fc44.armada.anland.aarch64`。`gamescope --help` 包含 `anland`，`/usr/bin/gamescope` 为 aarch64 ELF，`ldd` 未报告缺失库。
+
+### 边界与未验证项
+
+安装后原 gamescope PID 640 仍在运行，`/proc/640/exe` 显示旧映像已删除；没有自动重启游戏会话，故新二进制尚未经过真实图形会话回归。没有重建 ArmadaOS 镜像。Anland 254 文件改动尚未提交；为保持与 `~/anland` 完全一致，没有清理同步内容中的格式问题，`git diff --cached --check` 对两份 denial 补丁的 EOF 空行及 Gamescope 补丁的尾随空格/缩进给出警告。builder 仓库除本文外没有 Anland/Dockerfile 持久化改动，既有 box64 未提交变更未动。RPM 与完整构建日志保存在 Gold 的 `~/.cache/anland-gamescope-armada/`。
+
+## 2026-12-04 上轮 Anland 提交与 Gamescope 状态补记
+上一节记录的是当时的未提交状态。本日复核 `/usr/local/src/anland` 的 `legacy` 已创建本地提交 `61bfe90e214f58fc6ed5ae20d6652f1e8aea817a`（与 `~/anland` 的树一致），未 push。最新 `pgrep -a -x gamescope` 返回码为 `1`，当前没有 Gamescope 进程，不能继续沿用旧 PID 640 的状态，也不能据此声称新二进制已经过图形会话回归。
+
+## 2026-12-04 跟进 Freedom thunk、Control v2 与 Steam 桌面修复
+### 现象
+对照 `~/armadaos-freedom` 的 `main@06d4485c` 和用户刚更新的 `decky/freedom-control@b1bfe7caa3b7b1320d5ad3c1d341555dea3f08dc`，发现 builder 的旧转换脚本会删除新版 Steam thunk 数据库辅助函数，却保留启动时调用；Control v2 改为内联加载 FEX profiles 后，旧 config 锚点也不再匹配。Armada Compat 的工具校验则一律要求 `proton` 文件，会误报使用 Lepton、FEX、box64 自有启动器的合法工具。
+
+### 取证
+- Freedom `22d322c6` 增加 `armada_fex_thunks.py`、thunk overlays 契约和启动器的 Steam thunk DB 初始化；`a75d1d1a` 增加 ARM Steam 的 XRandR preload 及 arm64 overlay tmpfiles 配置。
+- 旧转换器处理最新启动器后，复现 `THUNK_DB_DEFINITION=False`、`THUNK_DB_CALL=True`；对新 Control 完整转换还复现 6 项 config 锚点计数为 0。
+- Control v2 使用 `fex_profile_labels(load_fex_contract())`，并保留 `build_initial_config`、`build_profiles_config`、`build_device_config`、`build_experimental_config`、`build_about_config` 和 `build_config` 六个 API。
+- 当前容器系统启动器尚不含本轮同步的 XRandR preload；没有把隔离目录中的验证结果当成已部署结果。源仓库的子模块 gitlink 差异属于用户的更新，本轮未改动源仓库或该子模块。
+
+### 根因
+启动器转换使用从 `load_fex_contract` 到 `cache_dir` 的跨函数范围正则；上游插入其中的新辅助函数被一起删除。Control v2 去掉独立的 `fex_contract` 局部变量并调整导入项，导致旧版字符串锚点失配。Compat 的 `proton` 文件名判断则把 Proton 的惯例误当作全部 Steam compatibility tools 的通用契约。
+
+### 修复
+- `scripts/armada/port-fex-to-box64.py`：使用 AST 精确替换指定顶层函数，保留新 thunk helpers；遇到缺失、重名或意外插入函数即失败。config 兼容旧版与 Control v2 两种结构，保留 factory-default / lazy-section API。先在 staging 完成全部转换及 Python / JSON 校验，再回拷目标；锚点失配不回写原文件。
+- `~/armada-compat/py_modules/armada_compat/tools.py`：依据 `toolmanifest.vdf` 的 `commandline` 检查真正的相对启动器路径、文件和执行位；拒绝非法路径、目录穿越和未展开的启动器占位符。只检查、不执行；无 manifest 的旧 Proton 归档保留兼容路径。新增 `tests/test_tool_manifests.py` 的 9 项回归测试。
+- 新增 `scripts/armada/configure/patch-armada-steam-desktop.py`，在唯一锚点插入 XRandR preload，保留继承的 `LD_PRELOAD`；已有完整上游修复不改写，缺失 / 重复锚点、残缺 / 重复修复块均拒绝。Dockerfile 在 Steam runtime 修复之后调用该脚本并检查 Bash 语法。
+- 新增 `scripts/etc/user-tmpfiles.d/armada-steam-overlay-arm64.conf`，与 Freedom 上游逐字节一致，并复制到镜像的 `/usr/share/user-tmpfiles.d/`。
+- 新增 builder 的 `tests/test_armada_upstream_sync.py`，可通过 `python3 -m unittest discover -s tests -v` 独立运行 10 项离线回归测试。保留本轮开始前已有的 box64、Dockerfile 与维护文档改动；原始非文档 diff 的 `git apply --reverse --check` 通过；追加条目前的维护文档全文以前缀比对确认保留。
+- 容器侧只在 Gold 的 `~/.cache/armada-repo-optimization/` 隔离目录验证补丁和完整转换，真实 compatibility tools 只读检查；未修改运行中的系统启动器、Decky 插件或服务。为构建验证安装的 Node.js 22 / npm 留在容器内。
+
+### 实测结果
+- Armada Compat：206 项 Python 测试、56 项 Node 测试全部通过；TypeScript 检查、Rollup 构建、安装边界审计和开发包打包 / 包内容校验均返回 0。开发包为 `~/armada-compat/artifacts/armada-compat-dev.zip`（33 文件，446496 字节，SHA-256 `05788f4cfeaf9dd6b2dcd99bfdec9d96a764aaa624906796ffb4b6018add1a7b`），未部署。
+- 使用新 freedom-control 的实际构建产物完整转换，首次及第二次返回码均为 0；7 个目标文件哈希与修改时间在第二次运行均不变。`thunk_settings`、`steam_fex_tool`、`install_steam_thunk_db` 的 AST 与上游一致，DB 初始化调用仍存在，六个 config API 均保留，转换后的 dist 通过 `node --check`。
+- 故意破坏最新 config 的 profile 锚点，完整转换返回 1；7 个目标文件的内容及缺失状态均不变。builder 的 10 项回归测试通过，另覆盖缺锚点、重复锚点、残缺块、重复块及额外 marker 五种反例，均返回非零且不改原文件。
+- 真实旧版 Steam 启动器的隔离副本成功打补丁；第二次运行内容及 mtime 不变；对已有修复的上游启动器不改写。补丁后脚本通过 `bash -n` 和 ShellCheck error 级检查；新 Dockerfile RUN 块通过 Bash 语法和显式指定 Bash 的 ShellCheck 检查。5 个新增 / 修改 Python 文件通过 `py_compile`，两仓库 `git diff --check` 通过。
+- 当前容器 6 个工具目录只读校验均无 launcher findings：`box64-armada`、`lepton-armada`、`proton-cachyos-11.0-arm64`、`DroidDeck-Proton 11-14.1`、`armada-cachyos-cachyos-11.0-20261125-nightly-805780853`、`armada-geproton-GE-Proton11-15-807189135`。该结果仅证明启动器清单检查通过，不代表外部工具具有插件管理台账或完整性哈希证明。
+- 日志、JSON 报告及 fixtures 位于 `~/.cache/armada-repo-optimization/`，重点为 `final-tests.json`、`builder-final-validation.json`、`full-port-final-report.json`、`live-tool-findings.json`。
+
+### 仍未验证的部分
+未重建 RootFS / Podman 镜像，未部署上述 Steam 修复或开发版插件，也未重启 Steam、Decky 或图形会话。XRandR 热插拔、桌面 Vulkan overlay、真实游戏 thunk DB 写入和新版 Control 的 Decky UI 仍需部署后验证；构建和语法检查不等于这些运行场景已通过。builder 继续使用原来固定版本和摘要的 Armada Compat ds 发布资产，本轮未替换该发布资产，也未同步独立 ds worktree；开发包不是容器版发布物。两目标仓库本轮修改均未 commit / push。
+
+## 2026-12-04 编译部署、Steam 重启与杀戮尖塔 2 实测
+
+### 现象与本轮范围
+用户要求先编译、部署、重启 Steam，再使用《杀戮尖塔 2》（Slay the Spire 2，AppID `2868840`）尽可能覆盖运行测试。上一节的“未部署、未重启”描述只代表上一轮状态：本轮已实际构建两套插件、部署系统文件及插件，并重启 Steam 游戏模式会话。完整 RootFS 镜像仍未重建，不能把插件构建与系统镜像构建混为一谈。
+
+### 取证与构建
+- 容器身份：`Gold` / UID `1001`，hostname `ArmadaOS`，`ID=armada`、`VERSION_ID=44`，`/run/systemd/container=droidspaces`。Gold 的真实 home 为 `/var/home/Gold`。
+- Freedom Control `0.4.3`：实际执行 Rollup 构建，命令返回 `0`，总耗时约 `11.56s`；`control-tests.log` 记录 Node 测试 `162/162` 通过，另有 i18n、TF integration、touch integration 检查通过。
+- Armada Compat `0.0.1` 开发构建：实际执行 Rollup 构建，命令返回 `0`，总耗时约 `6.52s`；本轮 `compat-tests.log` 记录 Python `190/190`、Node `56/56` 通过，TypeScript 检查返回 `0`。以上是本轮日志中的测试数量，不与上一轮不同运行记录合并计数。
+- `deployment-record.json` 记录部署时间 `13:13:20–13:13:22 +08:00`：9 个系统文件、4 个插件目录。收尾重新校验 9 个系统文件 SHA-256 全部匹配；Control 每目录核对 44 个文件、Compat 每目录核对 31 个文件，4 个目录均无差异（不计运行生成的 Python 缓存）。
+- `post-test-system-errors.json`：实际读取 `13:22–13:49` system journal，返回 `0`，扫描 10,511 行，没有匹配到 `out of memory`、`oom-kill`、`killed process`、`segfault` 或 `Disposable not registered`。这只是该时间窗口的日志结果，不足以解释首轮退出原因。
+
+### 部署与仓库两条线
+- **容器已部署**：`launch-steam`、`armada-game-launch`、`armada-control`、`armada_fex_thunks.py`、`fex-thunk-overlays.json`、game-tweaks / box64-profiles / fex-profiles 三份默认契约，以及 arm64 overlay tmpfiles 配置；Control 和 Compat 同时更新 `/usr/share/decky-plugins/` 的预置目录与 Gold 的 `homebrew/plugins/` 活跃目录。部署前备份完整保留在证据目录的 `backup-before-deploy/`。
+- **仓库已保留**：上一节的转换器、Steam 补丁、tmpfiles、工具 manifest 校验与回归测试改动；本轮追加维护记录，没有自行 commit / push，也没有覆盖原有 box64 等未提交改动。
+- **仓库固化仍有缺口**：新增 thunk helper、overlays 契约、新版 `armada-game-launch` 源码和 Control v2 构建产物，尚未全部成为 builder 的独立固定输入。转换器支持新输入，不等于当前基础镜像已提供新输入。builder 的 Compat 安装仍固定原来的 ds 发布资产，不能复现当前容器所部署的开发构建；本轮也未同步独立 ds worktree。
+
+### 游戏实际运行结果
+以下为启动、资源加载与主菜单驻留测试，**不是战斗流程或帧率基准测试**。
+
+| 轮次 | 预设与进程 | 时间及结论 |
+|---|---|---|
+| 第 1 轮 | `fast`，游戏 PID `69715` | Steam 在 `13:23:27–28` 创建进程，`13:24:36` 退出，存活约 68 秒；日志到达主菜单并完成资源加载，Steam 记录退出码 `-1`。退出原因未查明，不能记为通过。启动前还进行了约 69 秒 Vulkan shader 处理。 |
+| 第 2 轮 | `fast`，游戏 PID `71130` | `13:26:26–13:37:25`，约 10 分 59 秒，持续运行至测试主动调用 `TerminateApp`；期间并发进行插件 RPC、QAM 操作和配置写往返。主菜单日志用时约 `54,536ms`，资源加载完成。 |
+| 第 3 轮 | 游戏级临时 `default`，PID `76125` | 进程于 `13:38:32–33` 创建，`13:47:48` 经测试主动终止，约 9 分 15 秒；主菜单 `60,960ms`，Common 资源 823 项 / `14,516ms`，资源加载完成。结束前进程 CPU 约 `110%`、RSS `2,067,356 KiB`。 |
+
+- 实际启动链：`armada-game-launch → steam-launch-wrapper / pw-audio-namespace → reaper → box64-run → /usr/bin/box64 → SlayTheSpire2`。这是 x86-64 Linux 版游戏经 box64 运行，不是已验证的 Windows / Proton 路径。
+- 运行时 `/proc` 取证确认 `DISPLAY=:1`、`BOX64_RCFILE` 指向该次启动的游戏级 rc，`libvulkan_freedreno.so` / Turnip 已映射；Godot 日志识别 `Turnip Adreno 750`、Vulkan `1.4.363`，显示尺寸 `2480×1116`、刷新率 `119.89Hz`。刷新率不等于实测游戏 FPS。
+- 第二轮 rc 确认 `fast` 的 `STRONGMEM=0`、`BIGBLOCK=3` 等设置；第三轮 rc 确认 `default` 的 `STRONGMEM=1`、`SAFEFLAGS=0`，没有 fast 专属 BIGBLOCK / FASTNAN / FASTROUND / X87DOUBLE 覆盖。不能仅凭环境中的 `STRONGMEM=1` 判断 fast 未生效；此启动链的 rc 优先级高于环境。
+- `.NET` 四项既有保护在实际游戏进程中均存在：`DOTNET_GCHeapHardLimit=0x20000000`、`DOTNET_GCgen0size=0x4000000`、`DOTNET_gcServer=0`、`DOTNET_gcConcurrent=0`。第二轮观测 RSS 约 2.1GB、CPU 约 100–141%，温度 RPC 返回约 40°C；这些不是锁频条件下的 A/B 性能结论。
+- 第三轮 stdout 捕获到 Sentry 扩展加载失败和 `csharp_interop_is_main_thread` 的 `EntryPointNotFoundException`；随后 Steamworks 初始化成功，游戏继续到达主菜单并稳定运行，故这些报错在本轮不是致命退出点。Steam overlay 的异架构 preload 告警也有保留，未据此判为游戏崩溃。
+
+### 插件 RPC、UI 与配置写验证
+- `rpc-modern-*.json` 10 项、`rpc-extra-*.json` 14 项，共 24 项检查符合预期，包含无效 AppID 负例（`ok:false`，不是把负例当成功诊断）。覆盖初始 / profiles / 完整 / 设备 / 实验 / about 配置、已安装游戏、兼容性状态、触摸、显示方向、温度、风扇、RGB、TF、bootstrap、游戏诊断、组件、任务、内存和恢复查询。
+- 实际 Decky modern RPC 调用为 `DeckyBackend.call('loader/call_plugin_method', plugin, method, ...args)`；legacy 方法被禁用，传单个参数数组也不符合该路由契约。探索时的失败日志仍保留，不计入已通过检查。
+- Control 游戏编辑页实测显示 `box64 (Armada)`、FEX 快速、box64 快速和高级设置，证明 v2 内联 profiles 数据到 UI 的链路可用。Compat 的工具、组件、日志、内存四页实际打开并取证；bootstrap 列出 6 个工具，工具 manifest 检查不再错误要求所有工具都含 `proton` 文件。
+- Compat 内存页收尾显示系统可用约 `13.7 / 15.0 GiB`、Steam PSS 约 `723 MiB` / 9 个进程、PSI avg10 `0%`；只观察既有轻量界面与自动回收状态，没有为测试切换策略或执行实验性手动回收。
+- `patch_tweaks` 已实际执行设值与 remove 往返；第三轮临时 `games.2868840.box64Profile=default` 也已清除。`/etc/armada/game-tweaks.json` 与测试前备份字节级一致。
+- Steam 启动选项已恢复为 `/usr/libexec/armada/armada-game-launch %command%`，经 `RegisterForAppDetails` 回调和 Compat `diagnose_game` 再读确认；持久化 localconfig 中不再有临时 stdout 重定向。`third-game-state.json` 的 `restorePending=false`。
+
+### 已确认但尚未修复的问题
+`third-game-stdout.log` 中的 `session daemon unavailable: [Errno 13] Permission denied` 已独立复现：`/run/armada/session.sock` 为 `root:armada` / `0660`（gid `1000`），Gold 的 supplementary groups 不含 `1000`，以 Gold 直接连接返回 `PermissionError(13)`。部署前备份中的绑定语句同样是 `bind_socket(SESSION_SOCKET, 0o660, group="armada")`，因此有证据说明该硬编码不是本轮新引入的。
+
+该拒绝发生在启动器通知性能 daemon 的环节；游戏仍然能够启动，但负 nice、scheduler 和 gamescope overrides 等由 daemon 应用的路径不能记为通过。本轮没有通过放宽 socket 到 world-writable、修改用户组或再次重启会话来掩盖问题；需要后续做自定义会话账号的容器与 builder 双线修复。证据为 `session-daemon-permission-evidence.json`。
+
+### 收尾状态与仍未验证的部分
+- 三轮测试进程均已退出，第三轮为主动终止；QAM 已关闭，Steam 留在运行状态。`gamescope-session-plus@steam.service`：`active/running`、MainPID `64234`、`NRestarts=0`；Decky PID `63705`、Control PID `63702` 均 active、`NRestarts=0`。
+- 未重建完整 RootFS / Podman 镜像；当前 rootless Podman 的 `newuidmap: Operation not permitted` 限制仍在，不能宣称镜像构建通过。上述四项新输入的 builder 固化缺口和 Compat ds 发布资产差异仍待处理。
+- 未取得可信的游戏画面像素或 FPS：CDP 截图只覆盖 Steam UI；X11 抓取所得游戏帧极暗，原因未证实；gamescopectl 截图未产出文件；按 gamescope-control v7 编译的监控客户端可运行，但性能请求未收到统计事件。进程、日志、窗口属性和 compositor 焦点证明不能替代实际画面与帧率验证。
+- 未验证游戏内战斗 / 完整游玩、手柄实机操作、XRandR 物理热插拔、桌面 Vulkan overlay、FEX / Windows Proton 游戏路径和 thunk DB 真实写入。StS2 使用 box64 工具，Steam thunk DB 初始化在该路径为预期 no-op。
+- 未调用会改变真实硬件或系统状态的风扇、RGB、调频、调度等写 RPC；未测试 UU 加速器、Armada Store、Decky Clash 三个非本轮插件。已确认的 session daemon 权限问题也仍未修复。
+- 证据、构建日志、部署前备份及 UI 截图统一保存在 `~/.cache/armada-repo-optimization/deploy-test/`，入口为 `final-verification.json`、`deployment-record.json`、`third-game-state.json`、`all-game-rounds-gameprocess_log.txt` 与本文对应的 `deploy-test-report.md`。两仓库均未 commit / push。
+
+## 2026-12-04 收尾修复：会话 socket、StS2 稳定预设与 builder 固定输入
+
+用户授权“除了镜像构建其他问题都处理”。本节承接上一节的三个未关闭问题，记录修复后的当前状态；上一节的未修复结论只代表当时。完整 RootFS / Podman 镜像没有重建，两仓库均未 commit / push。
+
+### 会话 socket 与性能应用链
+
+- 新增 `scripts/armada/configure/patch-armada-session-socket.py`，绑定组取 `ARMADA_SESSION_USER` 对应账号的主组，`SO_PEERCRED` 只接受该账号的 UID，并继续拒绝 root。容器已部署并重启 `armada-control`：socket 现在是 `root:Gold`（gid `1001`）/ `0660`；Gold 直连成功，root 被拒绝，gamescope 会话没有重启。补丁与 Dockerfile 接线均已保留，坏锚点和半补丁负例必须失败且不改文件。
+- 另查明 `armada-powerd.service` 在容器中被 mask，原 `perf_tick → armada_perf.apply_gamescope` 没有执行者。新增 `armada-container-perf.py` 与 systemd unit：仅在 Droidspaces 容器执行，每秒应用一次现有性能状态。容器已启用该服务，builder 已挂接 COPY、chmod 与 enable。
+- 实测由 Gold 经 session socket 发起配置重应用：gamescope nice / affinity 从 `-20 / 0-7` 改为 `-5 / 6,7`，再恢复为 `-20 / 0-7`；配置文件在往返后字节级还原。启动游戏时 `perf-state.json` 的 override PID 也随启动更新，证明启动器通知链已接通。
+- 宿主未提供 `/sys/kernel/sched_ext`，因此 cosmos / lavd 调度器无法在本容器生效；服务对此记录警告。nice 与 CPU 亲和性实测通过不等于 sched_ext 已通过。
+
+### 首轮提前退出的复现与修复
+
+- `fast` 复测在约 64 秒时再次退出，stdout 捕获到 `System.ArgumentException: Disposable not registered (Parameter 'weakReference')`，调用栈经过 `Godot.DisposablesTracker.UnregisterDisposable → Godot.Variant.Disposer.Finalize → System.GC.RunFinalizers`。退出发生在主菜单资源加载完成后、Common 资源预载期间，与此前约 68 秒退出的时序相符。
+- 改用游戏级 `default` 后，对照轮稳定运行 336 秒并完成 Common 预载；最终持久化配置轮于 `14:33:33–14:44:38 +08:00` 运行 665 秒，Common 823 项预载耗时 `14,497ms`，没有上述异常，由测试主动终止。终止前 `14:43:28` 的稳定采样覆盖 595 秒。测试结束时已确认游戏及其跟踪进程退出。
+- 新增 `configure-sts2-stability.py`，为没有显式游戏级预设的 AppID `2868840` 初始化 `box64Profile=default`，保留全局 `fast`、其他游戏及用户显式选择；同时处理 `/usr/share/armada/game-tweaks.json` 和 `/etc/armada/game-tweaks.json`。容器已应用，Freedom Control `get_config` 与 Compat `diagnose_game` 均读到该设置。
+- 证据支持 `fast` 预设组合相关的 Godot/.NET 终结器崩溃；本轮没有逐项隔离 STRONGMEM、BIGBLOCK 等单个参数，不能把一个参数单独记作已证明的根因。该修复是游戏级稳定性规避，不代表所有 fast 游戏均有同样问题。
+- Steam 启动选项已恢复为 `/usr/libexec/armada/armada-game-launch %command%`；Steam `RegisterForAppDetails` 与 Compat 读取持久化 localconfig 均确认不再包含测试 stdout 重定向，`game-fixed-state.json` 的 `restorePending=false`。持久化的游戏级 default 是本轮修复，按设计保留。
+
+### builder 固定输入与可重放验证
+
+- 新增 `scripts/armada/pinned-inputs/` 三套输入包：runtime 9 文件、Control 44 文件、Compat 31 文件；每套包含 `payload.zip` 和 `lock.json`，记录上游来源 / commit / 构建信息、压缩包摘要、逐文件 SHA-256 与安装权限。Compat 记录实测开发构建的源码差异摘要，未将其标作上游正式发布物。
+- 新增 `install-pinned-armada.py`，先完整校验摘要、成员类型、路径白名单和目的地，再安装；插件整目录替换以清除陈旧文件，普通文件原子替换。坏包、坏摘要、路径穿越、意外目的地与 symlink 目的地均有拒绝且零写入负例。
+- Dockerfile 在转换器前安装 runtime / Control 固定输入，Compat 段改装固定开发构建，替代旧 sjszero v0.0.1 下载；同时接入 socket 补丁、StS2 稳定配置与容器性能服务。另将 16 处既有 RUN 续行链内注释上移到 RUN 之前。
+- 隔离目录重放固定输入、转换器及适配器后，88 个文件与容器对应文件逐字节一致；收尾还核对安装权限并对齐 shell hook 与 perf helper 的执行位。重复运行四个适配器均不再改写。该重放覆盖文件安装与适配逻辑，没有验证完整镜像构建或首启 systemd 顺序。
+
+### 校验与证据
+
+- builder 回归测试 `24/24` 通过；Dockerfile 58 个 RUN 块全部通过 `bash -n`，5 个改动块通过 ShellCheck error 级检查，新增 unit 通过 `systemd-analyze verify`；两仓库 `git diff --check` 通过。
+- 证据位于 `~/.cache/armada-repo-optimization/deploy-test/followup/`：`socket-live-verification.json`、`game-fast-stdout.log`、`game-default-stop.json`、`game-fixed-stop.json`、`game-fixed-state.json`、`perf-roundtrip-verification.json`、`builder-repro-verification.json`、`source-validation.json`、`final-live-state.json` 及 RPC 复验 JSON。入口报告 `final-verification.json` 已更新，完整仓库状态另存 `followup/git-status.txt`。
+- 未重建镜像（按用户排除范围，rootless Podman 的 newuidmap 限制仍在）；本轮覆盖启动、资源加载、主菜单驻留和配置链路，未取得可信 FPS / 游戏画面取证，也未把战斗流程、实机手柄、物理热插拔或其他兼容层路径记为通过。
+
+## 2026-12-04 正式版收敛：Compat 双分支 v0.0.2 与 builder 固定来源
+
+用户本轮明确授权为 builder 及 Compat 的两个分支创建提交。此前条目中的“未 commit / push”描述的是当时状态；本轮创建本地提交，未推送远端。
+
+### 版本与来源
+
+- Compat `main` 面向原生 ArmadaOS，正式版提交 `7bbbe36f117bd418f0f2fcd678dca725ea48443b`；`ds` 面向 Droidspaces，正式版提交 `f81a42bb9ee4a50a6360f34b4502df3513e2c870`。两分支统一版本 `0.0.2`、后端 `BUILD_STATE=release`、启动器 manifest 检查、确定性打包与发布校验，保留各自 Steam 路径和工具注册方式。
+- 原生包 `armada-compat-v0.0.2.zip`，SHA-256 `09db6e7e6f8c7295e54be18370edd5b58d15a4c145c062f0e53fa0bfab28b7a2`；容器包 `armada-compat-ds-v0.0.2.zip`，SHA-256 `8853fa9609a4e24f429ec0b86e334f2adb5b3932477d173ea4591e0c1d173034`。两包均通过重打包确定性和 SHA256SUMS 校验。
+- builder 的 Compat 固定输入由前节的 31 文件开发包切换为 `ds` 正式包的全部 32 文件，新增文件为 `CHANGELOG.md`。`compat/lock.json` 记录不可变提交、平台、版本、原始正式 ZIP 摘要及重放 ZIP 摘要；重放 ZIP SHA-256 为 `10eaad0ef04882f93696e040b24d57777721899aca746613f4e554346a69d98c`。转换只替换安装前缀，不改正式包成员内容。
+- Dockerfile 第 13 段使用该固定输入，并在构建期断言 `release / 0.0.2 / droidspaces`；固定输入说明和原有数量回归断言同步更新。runtime / Control 的已实测来源保持不变。
+
+### 本轮验证
+
+- 两分支七项软件门禁通过：main 为 Python 213 项、Node 56 项；ds 为 Python 197 项、Node 56 项。包括类型检查、测试、安装审计、依赖审计、前端构建、正式打包和逐文件发布校验。
+- builder 回归测试 `24/24` 通过。新的隔离根重放 runtime、Control、Compat 及 box64 / 桌面 / socket / Steam / StS2 适配器，生成 89 个文件；重复执行适配器后，内容、权限和 mtime 均不变。Compat 正式包 32 个成员的内容及安装权限全部匹配。
+- Dockerfile 的 58 个 RUN 块全部通过 `bash -n`，正式包安装段通过 ShellCheck error 级检查。实际提取构建期断言并执行：正式包通过；分别替换为原生平台、旧版本 `0.0.1`、`development` 状态均返回 1，确认错误输入会阻止构建。
+- 发布与验证证据位于 `~/.cache/armada-compat-v0.0.2/`：`release-commits.json`、`release-artifacts.json`、`builder-release-pin.json`、`builder-release-validation.json`、`builder-release-tests.log` 和 `builder-release-replay.log`。
+
+### 仍未验证的部分
+
+本轮未将正式 ZIP 重新部署到运行容器，未重启 Steam / Decky / 图形服务；此前游戏和 UI 证据属于前节的开发包。本轮正式包证据覆盖软件门禁与隔离安装。完整 RootFS / Podman 镜像构建仍按用户要求排除；冷启动顺序、原生部署、跨设备支持、完整战斗、实体输入、可信 FPS 与游戏画面取证均未新增结论。

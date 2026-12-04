@@ -1,4 +1,4 @@
-%global commit 2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a
+%global commit 76a690cf67ccdfd45900751873d972954001b12c
 
 # The distribution package is only useful with its debuginfo stripped and we ship
 # a Release build anyway; a debuginfo subpackage would just double the download.
@@ -20,8 +20,8 @@
 %global __elf_requires /bin/true
 
 Name:           box64-armada
-Version:        0.4.4
-Release:        2%{?dist}
+Version:        0.4.5
+Release:        1.20261203git76a690cf6%{?dist}
 Summary:        box64 x86-64 emulator plus the ArmadaOS x86-64 game runtime
 
 License:        MIT
@@ -39,7 +39,6 @@ Source7:        toolmanifest.vdf
 Source8:        README.md
 Source9:        box64-binfmt.conf
 Patch0:         proc-self-maps.patch
-Patch1:         box32-sched-cpualloc.patch
 
 ExclusiveArch:  aarch64
 
@@ -69,7 +68,7 @@ BuildRequires:  patch
 box64 emulates an x86-64 user space on aarch64, and this package is the whole
 runtime ArmadaOS needs to play x86-64 Linux games inside the container:
 
-  * box64 0.4.4 built from upstream commit %{commit} with the arm64 dynarec and the
+  * box64 %{version} built from upstream commit %{commit} with the arm64 dynarec and the
     32-bit (BOX32) front end on, so the 32-bit Steam client and x86-64 games both
     run;
   * /etc/box64.box64rc tuned and measured on this hardware (DYNAREC_STRONGMEM=1
@@ -184,6 +183,10 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %license %{_licensedir}/%{name}/LICENSE
 
 %changelog
+* Thu Dec 03 2026 Gold <gold@armadaos> - 0.4.5-1.20261203git76a690cf6
+- Pin the upstream development snapshot to 76a690cf67ccdfd45900751873d972954001b12c.
+- Rebase proc-self-maps.patch onto shared special-file handling.
+- Use the upstream BOX32 CPU allocation wrappers.
 * Tue Nov 24 2026 Gold <gold@armadaos> - 0.4.4-2
 - Turn the 32-bit (BOX32) front end on and add box32-sched-cpualloc.patch: without
   the __sched_cpualloc/__sched_cpufree wrappers the 32-bit guest PLT resolver

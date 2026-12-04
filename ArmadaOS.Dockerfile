@@ -112,6 +112,8 @@ RUN --mount=type=bind,source=scripts,target=/run/droidspaces-scripts \
 # and bootupd state. None of it can be used inside a container: there is no
 # bootloader, no ESP and no real root block device, and bootc/rpm-ostree would
 # try to "upgrade" a read-only ostree deployment that Droidspaces never mounts.
+# Keep /usr/lib/modules (module metadata is still useful) but drop the
+# kernel+initramfs blobs, which the host kernel provides instead.
 RUN set -eux; \
     rm -rf \
         /sysroot \
@@ -121,8 +123,6 @@ RUN set -eux; \
         /boot/grub2 \
         /boot/ostree \
         /run/ostree-booted; \
-    # Keep /usr/lib/modules (module metadata is still useful) but drop the
-    # kernel+initramfs blobs, which the host kernel provides instead.
     find /boot -maxdepth 1 -type f \
         \( -name 'vmlinuz*' -o -name 'initramfs*' -o -name 'initrd*' \
            -o -name 'System.map*' -o -name 'config-*' -o -name '.*.hmac' \) \
@@ -132,13 +132,13 @@ RUN set -eux; \
 # Ostree/bootc package management cannot function without a deployment, and
 # leaving it enabled makes `dnf` inside the container fail confusingly. rpmostree
 # and bootc are removed; dnf/rpm keep working as normal Fedora tooling.
+# Removing ostree can pull in leftovers that own ostree paths.
 RUN set -eux; \
     for pkg in bootc rpm-ostree bootupd ostree-libs ostree; do \
         if rpm -q "$pkg" >/dev/null 2>&1; then \
             dnf -y remove --no-autoremove "$pkg" || true; \
         fi; \
     done; \
-    # Removing ostree can pull in leftovers that own ostree paths.
     rm -rf /usr/lib/ostree /usr/lib/bootupd /etc/ostree /var/lib/rpm-ostree; \
     dnf clean all; \
     rm -rf /var/cache/dnf/* /var/cache/rpm-ostree/*
@@ -155,6 +155,7 @@ RUN set -eux; \
 #
 # Only a dangling link is rewritten. A link that resolves is left untouched so
 # this can never relocate an existing tree.
+# /var/home is referenced by armada units and passwd entries; point it back.
 RUN set -eux; \
     if [ -L /home ] && [ -d /var/home ]; then \
         rm -f /home; \
@@ -166,13 +167,13 @@ RUN set -eux; \
         fi; \
         mkdir -p "/$dir"; \
     done; \
-    # /var/home is referenced by armada units and passwd entries; point it back.
     if [ ! -e /var/home ]; then ln -sfn /home /var/home; fi
 
 # --- 3. Container platform limits -----------------------------------------
 # Armada enables a large list of services that assume real hardware, an ESP, a
 # device tree and a graphical seat on real DRM devices. Mask the ones that
 # cannot work and would otherwise fail noisily or hang boot.
+# Global (user-session) masks for the same hardware-bound units.
 RUN set -eux; \
     mkdir -p /etc/systemd/system; \
     for unit in \
@@ -222,7 +223,6 @@ RUN set -eux; \
         bluetooth.service; do \
         ln -sf /dev/null "/etc/systemd/system/${unit}"; \
     done; \
-    # Global (user-session) masks for the same hardware-bound units.
     mkdir -p /etc/systemd/user; \
     for unit in \
         steamos-manager-configure-cecd.service \
@@ -270,9 +270,21 @@ RUN set -eux; \
 # the launch wrapper wrote a FEX config per game. Hand both over to box64 — the
 # profiles become BOX64_DYNAREC_* sets and the wrapper generates a per-game
 # rcfile (BOX64_RCFILE), because box64 reads rcfiles before the environment.
+# Pin the tested Freedom runtime and Control v2 before applying local adapters.
+COPY scripts/armada/configure/install-pinned-armada.py /usr/libexec/armada/install-pinned-inputs
+COPY scripts/armada/pinned-inputs/runtime /tmp/armada-pinned-runtime/
+COPY scripts/armada/pinned-inputs/control /tmp/armada-pinned-control/
+RUN python3 /usr/libexec/armada/install-pinned-inputs --bundle /tmp/armada-pinned-runtime && \
+    python3 /usr/libexec/armada/install-pinned-inputs --bundle /tmp/armada-pinned-control && \
+    rm -rf /tmp/armada-pinned-runtime /tmp/armada-pinned-control
 COPY scripts/armada/port-fex-to-box64.py /tmp/port-fex-to-box64.py
 RUN python3 /tmp/port-fex-to-box64.py && \
     rm -f /tmp/port-fex-to-box64.py
+
+# Slay the Spire 2: use the tested Godot/.NET preset unless explicitly chosen.
+COPY scripts/armada/configure/configure-sts2-stability.py /tmp/configure-sts2-stability.py
+RUN python3 /tmp/configure-sts2-stability.py && \
+    rm -f /tmp/configure-sts2-stability.py
 
 # sddm, seatd, armada-control and armada-session-default are deliberately NOT
 # masked. SDDM is the component that actually starts the graphical session here:
@@ -289,20 +301,20 @@ RUN python3 /tmp/port-fex-to-box64.py && \
 # Armada pins the graphical seat to DRM devices and a specific session. In a
 # container there is no VT and no udev-tagged seat, so the session is started by
 # SDDM on the main console via the container drop-ins added in section 7.
+# Keep the units a container genuinely needs, and let the graphical target
+# actually pull in the display manager.
+# A container SDDM cannot create a VT-backed PAM session, so the user manager
+# must already exist. Lingering is what starts user@UID at boot; the drop-in
+# in section 7 then requires it before starting graphics.
 RUN set -eux; \
     mkdir -p /etc/systemd/system/multi-user.target.wants \
              /etc/systemd/system/graphical.target.wants; \
-    # Keep the units a container genuinely needs, and let the graphical target
-    # actually pull in the display manager.
     GUEST_SYSTEMD_PATH=/usr/lib/systemd/system; \
     for unit in dbus.service armada-session-default.service; do \
         if [ -f "$GUEST_SYSTEMD_PATH/$unit" ]; then \
             ln -sf "$GUEST_SYSTEMD_PATH/$unit" "/etc/systemd/system/multi-user.target.wants/$unit"; \
         fi; \
     done; \
-    # A container SDDM cannot create a VT-backed PAM session, so the user manager
-    # must already exist. Lingering is what starts user@UID at boot; the drop-in
-    # in section 7 then requires it before starting graphics.
     mkdir -p /var/lib/systemd/linger; \
     touch /var/lib/systemd/linger/"${USERNAME}"
 # display-manager.service is created on demand in section 7l instead, because it
@@ -501,6 +513,10 @@ RouteMetric=100
 EOF
 
 # --- 6. User, locale, environment -----------------------------------------
+# armada ships no sshd; the requested user is the general-purpose account.
+# Section 4 runs before useradd, so grant the new account device/network access here.
+# Share armada's Steam library and desktop data with the requested account
+# so an existing Steam install is not re-downloaded per user.
 RUN set -eux; \
     if [ "$ENABLE_zh_tz_ARG" = "true" ]; then \
         ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; \
@@ -512,12 +528,10 @@ RUN set -eux; \
         echo "LC_ALL=en_US.UTF-8" >> /etc/locale.conf; \
     fi; \
     mkdir -p /var/run/sshd; \
-    # armada ships no sshd; the requested user is the general-purpose account.
     (userdel -r debian 2>/dev/null || true); \
     if ! id "${USERNAME}" >/dev/null 2>&1; then \
         useradd -m -s /bin/bash -G wheel "${USERNAME}"; \
     fi; \
-    # Section 4 runs before useradd, so grant the new account device/network access here.
     groups=; \
     for group in aid_inet aid_net_raw input video render tty wheel pipewire droidspaces-gpu gamemode seat; do \
         if getent group "$group" >/dev/null; then groups="${groups:+$groups,}$group"; fi; \
@@ -526,8 +540,6 @@ RUN set -eux; \
     if [ -n "$input_device_group" ]; then groups="${groups:+$groups,}$input_device_group"; fi; \
     usermod -a -G "$groups" "${USERNAME}"; \
     echo "${USERNAME}:1234" | chpasswd; \
-    # Share armada's Steam library and desktop data with the requested account
-    # so an existing Steam install is not re-downloaded per user.
     if [ "${USERNAME}" != "${ARMADA_USER}" ] && [ -d "/home/${ARMADA_USER}" ]; then \
         for d in .local/share/Steam .steam .config .var; do \
             src="/home/${ARMADA_USER}/${d}"; \
@@ -1520,10 +1532,20 @@ COPY scripts/armada/anland/patch-armada-container-desktop-mode.py /tmp/patch-arm
 RUN python3 /tmp/patch-armada-container-desktop-mode.py \
         /usr/libexec/armada/armada-control "${USERNAME}" && \
     rm -f /tmp/patch-armada-container-desktop-mode.py
+# Match the session socket group and peer UID to ARMADA_SESSION_USER.
+COPY scripts/armada/configure/patch-armada-session-socket.py /tmp/patch-armada-session-socket.py
+RUN python3 /tmp/patch-armada-session-socket.py /usr/libexec/armada/armada-control && \
+    rm -f /tmp/patch-armada-session-socket.py
 COPY <<'EOF_CONTROL_SESSION_USER' /etc/systemd/system/armada-control.service.d/98-armada-container-ux.conf
 [Service]
 Environment=ARMADA_SESSION_USER=__DS_USER__
 EOF_CONTROL_SESSION_USER
+
+# The hardware power daemon is masked; retain gamescope process settings.
+COPY scripts/armada/configure/armada-container-perf.py /usr/libexec/armada/armada-container-perf
+COPY scripts/armada/configure/armada-container-perf.service /etc/systemd/system/armada-container-perf.service
+RUN chmod 0755 /usr/libexec/armada/armada-container-perf && \
+    systemctl enable armada-container-perf.service
 
 # Steam runs as USERNAME; both its status writer and the boot-created splash
 # directory must use that account, or the loading screen never shows progress.
@@ -1719,6 +1741,13 @@ for unit in gamescope-session-plus@steam.service armada-steam-desktop.service; d
         > "/etc/systemd/user/${unit}.d/60-armada-steam-runtime.conf"
 done
 EOF_RUN
+# Backport Freedom's ARM Steam hotplug and desktop overlay fixes to older bases.
+COPY scripts/armada/configure/patch-armada-steam-desktop.py /tmp/patch-armada-steam-desktop.py
+COPY scripts/etc/user-tmpfiles.d/armada-steam-overlay-arm64.conf /usr/share/user-tmpfiles.d/armada-steam-overlay-arm64.conf
+RUN python3 /tmp/patch-armada-steam-desktop.py && \
+    bash -n /usr/libexec/armada/launch-steam && \
+    rm -f /tmp/patch-armada-steam-desktop.py
+
 # 8d. MangoHud built from upstream with the container metric patch.
 # MangoHud reads sysfs paths a Droidspaces container does not mount: it wants
 # devfreq `cur_freq` (Hz) for the GPU clock, but the container exposes the older
@@ -1785,7 +1814,7 @@ RUN set -eux; \
 #
 # Pin: BOX64_COMMIT is the revision this container was tested with. Bumping it
 # changes dynarec opcode coverage, so re-run an actual .NET game before shipping.
-ARG BOX64_COMMIT=2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a
+ARG BOX64_COMMIT=76a690cf67ccdfd45900751873d972954001b12c
 # The distribution ships its own /etc/box64.box64rc: 19 KB of per-program
 # sections written for 0.3.6 and with no global [*] section at all. Keep it for
 # reference, then install the tuned one -- see box64.box64rc for the measurement
@@ -2370,6 +2399,8 @@ RUN if [ "$ENABLE_ANLAND_OVERLAY" = "true" ]; then \
     fi
 
 # --- 11. Optional extra tooling (mirrors the Fedora templates) --------------
+# podman is already present in the armada image; add compose instead of
+# pulling moby-engine, which conflicts with armada's container stack.
 RUN set -eux; \
     if [ "$ENABLE_kfgj_ARG" = "true" ]; then \
         dnf install -y --setopt=install_weak_deps=False \
@@ -2381,8 +2412,6 @@ RUN set -eux; \
             zip unzip p7zip p7zip-plugins bzip2 xz tar gzip; \
     fi; \
     if [ "$ENABLE_docker_ARG" = "true" ]; then \
-        # podman is already present in the armada image; add compose instead of
-        # pulling moby-engine, which conflicts with armada's container stack.
         dnf install -y --setopt=install_weak_deps=False podman-compose; \
     fi; \
     if [ "$ENABLE_binfmt_ARG" = "true" ]; then \
@@ -2416,15 +2445,14 @@ RUN set -eux; \
     grep -F 'xdg-desktop-portal*' /etc/dnf/dnf.conf | grep -q '^excludepkgs='; \
     grep -F 'xdg-desktop-portal*' /etc/dnf/dnf.conf | grep -q '^exclude='
 
-# --- 13. Bundled Armada Compat (Droidspaces release) -------------------------
-# Seed into the image; armada-decky-sync installs it for the selected USERNAME.
-# Keep this after the expensive native builds so plugin updates reuse their cache.
-ARG ARMADA_COMPAT_RELEASE_BASE_URL=https://github.com/sjszero/armada-compat/releases/download
-COPY scripts/armada/configure/install-armada-compat.py /tmp/install-armada-compat.py
+# --- 13. Bundled Armada Compat (Droidspaces v0.0.2 release) ------------------
+# Keep the independent Compat input after native builds so updates reuse cache.
+COPY scripts/armada/pinned-inputs/compat /tmp/armada-pinned-compat/
 RUN test -f /usr/lib/decky-loader/armada-plugin-seed.py && \
-    python3 /tmp/install-armada-compat.py --base-url "${ARMADA_COMPAT_RELEASE_BASE_URL}" && \
+    python3 /usr/libexec/armada/install-pinned-inputs --bundle /tmp/armada-pinned-compat && \
     test -s /usr/share/decky-plugins/armada-compat/dist/index.js && \
-    rm -f /tmp/install-armada-compat.py
+    python3 -c 'import json; from pathlib import Path; m=json.loads(Path("/usr/share/decky-plugins/armada-compat/build-manifest.json").read_text()); assert (m["build_state"], m["version"], m["target"]) == ("release", "0.0.2", "droidspaces")' && \
+    rm -rf /tmp/armada-pinned-compat
 
 RUN rm -f \
         /usr/local/sbin/install-droidspaces-usb-manager \

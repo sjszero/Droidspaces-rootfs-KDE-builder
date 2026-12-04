@@ -1,0 +1,51 @@
+{
+  "archive": "payload.zip",
+  "archiveSha256": "6c4db45b1d49f8a6ed5b1a3e48aabfadd725dba706c6c114e2326f1f4d13eac0",
+  "files": {
+    "usr/lib/armada/armada_fex_thunks.py": {
+      "mode": 420,
+      "sha256": "c7cfe61c02ff9967f246aef7d5f63378980be85ac53489e4c226f09e815e417b"
+    },
+    "usr/lib/armada/armada_game_tweaks.py": {
+      "mode": 420,
+      "sha256": "fef819d936e072fb6c71a0d2e2a139e5c2ff9ccc35e3b2ff8df789096e6f7443"
+    },
+    "usr/lib/armada/armada_perf.py": {
+      "mode": 420,
+      "sha256": "8e161120fc5e539e79f317566faecbb7ebb7120dfd6ea3cdfdda9e43b542e24e"
+    },
+    "usr/libexec/armada/armada-control": {
+      "mode": 493,
+      "sha256": "bb2cdd1f6360eab3fc73de2f21a2069af7632e4fec5a8c3198e853d6a677c45d"
+    },
+    "usr/libexec/armada/armada-game-launch": {
+      "mode": 493,
+      "sha256": "d1a9f5979bc70dda1aad6fbb432e8c1ae209cfd02b1656b6a3e9c501feadf379"
+    },
+    "usr/libexec/armada/launch-steam": {
+      "mode": 493,
+      "sha256": "1d7650fd6c361658fe8287b8090bd984163273614d1aa6c2123d1b454f1c807f"
+    },
+    "usr/share/armada/fex-profiles.json": {
+      "mode": 420,
+      "sha256": "ea0eb5cdf8a34be7a1137593fc5899c8a9b32d688b3590681245d7197540422e"
+    },
+    "usr/share/armada/fex-thunk-overlays.json": {
+      "mode": 420,
+      "sha256": "32c216c2e65b05261b3f6454f321f612c3534f437a3f1b2f899b90da56cadc04"
+    },
+    "usr/share/armada/game-tweaks.json": {
+      "mode": 420,
+      "sha256": "bbd3cbf18ec981e064180565149d1d9468fe87f933a136b3e8f613a2ee91bcf6"
+    }
+  },
+  "name": "runtime",
+  "provenance": {
+    "commit": "06d4485ca6470c15eedc0becd9bb14fb3a7e7062",
+    "repository": "https://gh.monlor.com/https://github.com/ArmadaOS-Freedom/armadaos-freedom.git",
+    "sourcePrefix": "system_files",
+    "state": "upstream source before container patches"
+  },
+  "replaceDirectories": [],
+  "schema": 1
+}
