@@ -2184,10 +2184,16 @@ EOF_RUN
 #     is what makes the HUD show up in the Steam UI as well as in games.
 #   * the performance overlay levels point at the tuned presets file, because
 #     Steam only writes `preset=N` into MANGOHUD_CONFIGFILE and nothing else.
+# Normalize and verify the patched ExecStart script's ownership and mode so a
+# replacement file's 0644 permissions cannot break the next game-mode session.
 COPY scripts/armada/mangohud/presets.conf /usr/share/mangohud/presets.conf
 COPY scripts/armada/mangohud/gamescope-session-mangoapp.patch /tmp/gamescope-session-mangoapp.patch
 RUN set -eux; \
     patch -p1 --batch --fuzz=0 -d / < /tmp/gamescope-session-mangoapp.patch; \
+    chown 0:0 /usr/share/gamescope-session-plus/gamescope-session-plus; \
+    chmod 0755 /usr/share/gamescope-session-plus/gamescope-session-plus; \
+    test "$(stat -c '%u:%g:%a' /usr/share/gamescope-session-plus/gamescope-session-plus)" = '0:0:755'; \
+    test -x /usr/share/gamescope-session-plus/gamescope-session-plus; \
     bash -n /usr/share/gamescope-session-plus/gamescope-session-plus; \
     grep -q -- '--mangoapp' /usr/share/gamescope-session-plus/gamescope-session-plus; \
     grep -q 'MANGOHUD_PRESETSFILE' /usr/share/gamescope-session-plus/gamescope-session-plus; \

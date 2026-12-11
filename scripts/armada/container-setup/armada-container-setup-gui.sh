@@ -253,6 +253,7 @@ if [ "$choice" != check ] && [ -z "$CHOICE_PRESET" ]; then
   /etc/box64.box64rc
   /usr/lib/binfmt.d/box64.conf
   /usr/libexec/armada/gamescope-startup-wait
+  /usr/share/gamescope-session-plus/gamescope-session-plus（只修属主与权限，保留内容）
   ~/.bashrc（追加辅助函数，不覆盖原有内容）
 
 缺什么补什么：

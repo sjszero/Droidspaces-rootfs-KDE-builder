@@ -25,6 +25,24 @@
   都拿不到就只报告、不尝试，日志第一行会写明用的是哪种。
 - 发过的密码在 sudo 时间戳有效期内会被复用，此时不再弹框。
 
+## 系统文件权限与替换
+
+`session-control`、`gamescope-startup` 同时检查渲染后的内容和 `root:root 0755`；
+`box64-config`、`box64-binfmt-conf` 检查内容和 `root:root 0644`。内容相同但属主或权限错误
+也会标为待修复。模板先完整渲染，可执行脚本通过 `bash -n` 后，使用明确的属主和权限安装到
+目标同目录临时文件，验证内容及元数据后再原子替换；渲染、安装或校验失败时保留原文件。
+
+新增 `gamescope-session-permissions` 检查 `/usr/share/gamescope-session-plus/gamescope-session-plus`
+的 `root:root 0755` 和执行权限。修复只执行属主、权限归一化，保留当前 MangoHud 等会话脚本内容。
+缺失文件或符号链接不会被自动创建或跟随，也不会自动重启游戏／桌面会话。
+
+可单独检查或修复此项：
+
+```sh
+armada-container-setup --check-only --only gamescope-session-permissions
+armada-container-setup --only gamescope-session-permissions
+```
+
 ## 排障
 
 `armada-container-setup-gui --choice=check|fix|offline|sync` 跳过菜单直接进入对应分支

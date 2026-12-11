@@ -161,8 +161,46 @@ if [ -z "$DS_USER" ]; then
 fi
 [ -n "$DS_USER" ] || DS_USER=$(id -un)
 render_template() { sed -e "s|__DS_USER__|${DS_USER}|g" -e "s|__DS_HOME__|${HOME}|g" "$1"; }
-same_as_template() { diff -q <(render_template "$1") "$2" >/dev/null 2>&1; }
-install_template() { render_template "$1" | $SUDO tee "$2" >/dev/null && $SUDO chmod "$3" "$2"; }
+system_file_ok() {
+    [ -f "$1" ] && [ ! -L "$1" ] &&
+        [ "$(stat -c '%u:%g:%a' -- "$1" 2>/dev/null)" = "0:0:${2#0}" ] &&
+        { [ "$2" != 0755 ] || [ -x "$1" ]; }
+}
+set_system_file_mode() {
+    [ -f "$1" ] && [ ! -L "$1" ] &&
+        $SUDO chown 0:0 -- "$1" && $SUDO chmod "$2" -- "$1" &&
+        system_file_ok "$1" "$2"
+}
+same_as_template() {
+    [ -f "$1" ] && system_file_ok "$2" "$3" &&
+        diff -q <(render_template "$1") "$2" >/dev/null 2>&1
+}
+install_template() {
+    local source=$1 target=$2 mode=$3 rendered staged
+    rendered=$(mktemp "$STATE/.template.XXXXXX") || return 1
+    if ! render_template "$source" >"$rendered" ||
+       { [ "$mode" = 0755 ] && ! bash -n "$rendered"; }; then
+        rm -f -- "$rendered"
+        return 1
+    fi
+    if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+        log "拒绝替换非普通文件：$target"
+        rm -f -- "$rendered"
+        return 1
+    fi
+    # Stage beside the destination: failed rendering/install/checks keep it intact.
+    staged=$($SUDO mktemp "${target}.XXXXXX") || { rm -f -- "$rendered"; return 1; }
+    if ! $SUDO install -o 0 -g 0 -m "$mode" -- "$rendered" "$staged" ||
+       ! system_file_ok "$staged" "$mode" ||
+       ! $SUDO cmp -s -- "$rendered" "$staged" ||
+       ! $SUDO mv -fT -- "$staged" "$target"; then
+        $SUDO rm -f -- "$staged"
+        rm -f -- "$rendered"
+        return 1
+    fi
+    rm -f -- "$rendered"
+    same_as_template "$source" "$target" "$mode"
+}
 
 # ---------- 检查 ----------
 check_box64_package() { rpm -q box64-armada >/dev/null 2>&1; }
@@ -192,22 +230,26 @@ fix_box64_binfmt() { $SUDO bash "$SRC/scripts/armada/box64/box64-binfmt"; }
 
 # The entry list lives in one file that the unit, the image and the RPM share.
 check_box64_binfmt_conf() {
-    [ -f /usr/lib/binfmt.d/box64.conf ] &&
+    system_file_ok /usr/lib/binfmt.d/box64.conf 0644 &&
         diff -q "$SRC/scripts/armada/box64/box64-binfmt.conf" /usr/lib/binfmt.d/box64.conf >/dev/null 2>&1
 }
 fix_box64_binfmt_conf() {
-    $SUDO install -d -m 0755 /usr/lib/binfmt.d
-    $SUDO install -m 0644 "$SRC/scripts/armada/box64/box64-binfmt.conf" /usr/lib/binfmt.d/box64.conf
+    $SUDO install -d -m 0755 /usr/lib/binfmt.d &&
+        install_template "$SRC/scripts/armada/box64/box64-binfmt.conf" /usr/lib/binfmt.d/box64.conf 0644
 }
 
-check_box64_config() { same_as_template "$SRC/scripts/armada/box64/box64.box64rc" /etc/box64.box64rc; }
+check_box64_config() { same_as_template "$SRC/scripts/armada/box64/box64.box64rc" /etc/box64.box64rc 0644; }
 fix_box64_config() { install_template "$SRC/scripts/armada/box64/box64.box64rc" /etc/box64.box64rc 0644; }
 
-check_session_control() { same_as_template "$SRC/scripts/armada/armada-container-session-control" /usr/libexec/armada/session-control; }
+check_session_control() { same_as_template "$SRC/scripts/armada/armada-container-session-control" /usr/libexec/armada/session-control 0755; }
 fix_session_control() { install_template "$SRC/scripts/armada/armada-container-session-control" /usr/libexec/armada/session-control 0755; }
 
-check_gamescope_startup() { same_as_template "$SRC/scripts/armada/anland/armada-gamescope-startup.sh" /usr/libexec/armada/gamescope-startup-wait; }
+check_gamescope_startup() { same_as_template "$SRC/scripts/armada/anland/armada-gamescope-startup.sh" /usr/libexec/armada/gamescope-startup-wait 0755; }
 fix_gamescope_startup() { install_template "$SRC/scripts/armada/anland/armada-gamescope-startup.sh" /usr/libexec/armada/gamescope-startup-wait 0755; }
+
+GAMESCOPE_SESSION=/usr/share/gamescope-session-plus/gamescope-session-plus
+check_gamescope_session_permissions() { system_file_ok "$GAMESCOPE_SESSION" 0755; }
+fix_gamescope_session_permissions() { set_system_file_mode "$GAMESCOPE_SESSION" 0755; }
 
 check_usb_manager() { [ -d /usr/share/usb-manager ] && [ -f /etc/sudoers.d/droidspaces-usb-manager ]; }
 fix_usb_manager() {
@@ -311,6 +353,7 @@ add box64-binfmt-conf "binfmt 条目文件 /usr/lib/binfmt.d"     root
 add box64-config      "/etc/box64.box64rc 与仓库一致"      root
 add session-control   "容器 session-control"               root
 add gamescope-startup "gamescope 启动等待脚本"             root
+add gamescope-session-permissions "gamescope 会话脚本属主与权限" root
 add usb-manager       "Droidspaces USB Manager"            root
 add bashrc            "$HOME/.bashrc 辅助函数"               user
 add fex-maxbuffer     "FEX 最大 code buffer（proton 工具）" root
