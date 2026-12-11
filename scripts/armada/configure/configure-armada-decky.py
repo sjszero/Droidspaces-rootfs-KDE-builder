@@ -72,6 +72,15 @@ def configure(user, root=Path('/'), download=fetch):
         raise RuntimeError('unrecognized armada-decky-sync account/path declarations')
     sync.write_text(text)
 
+    # The OS channel requires an OSTree deployment and protects the armada
+    # account's services directory. Containers use the pinned single-bundle sync
+    # and a caller-selected account instead. Mask only that vendor drop-in.
+    mask = root / 'etc/systemd/system/plugin_loader.service.d/50-armada-decky-channel.conf'
+    mask.parent.mkdir(parents=True, exist_ok=True)
+    if not mask.is_symlink() or mask.readlink() != Path('/dev/null'):
+        mask.unlink(missing_ok=True)
+        mask.symlink_to('/dev/null')
+
     dropin = root / 'etc/systemd/system/plugin_loader.service.d/zz-armada-container.conf'
     dropin.parent.mkdir(parents=True, exist_ok=True)
     dropin.write_text(f'''[Unit]

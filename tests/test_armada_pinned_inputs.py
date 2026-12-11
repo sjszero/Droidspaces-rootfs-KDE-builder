@@ -51,7 +51,7 @@ class PinnedInputsTests(unittest.TestCase):
             manifest, files = INSTALL.read_bundle(BUNDLES / name)
             counts[name] = len(files)
             self.assertEqual(files.keys(), manifest["files"].keys())
-        self.assertEqual(counts, {"runtime": 9, "control": 44, "compat": 32})
+        self.assertEqual(counts, {"runtime": 10, "control": 44, "compat": 32})
 
     def test_runtime_install_is_repeatable(self):
         manifest = self.install("runtime")
@@ -179,7 +179,8 @@ class PinnedInputsTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
 
     def test_traversal_and_unexpected_destinations_are_rejected(self):
-        for name in ("../escape", "/usr/lib/armada/escape", "etc/shadow", "usr/lib/armada/../escape"):
+        for name in ("../escape", "/usr/lib/armada/escape", "etc/shadow", "usr/lib/armada/../escape",
+                     "usr/lib/decky-loader/other-script", "usr/lib/decky-loader/armada-decky-sync.bak"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 INSTALL.safe_path(name)
 

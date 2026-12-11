@@ -46,7 +46,7 @@ matching directory rather than at the root, and update the `COPY` lines in
 
 | File | Purpose |
 |---|---|
-| `configure-armada-decky.py` | Configure Decky Loader for the container account. |
+| `configure-armada-decky.py` | Configure Decky Loader for the container account and mask the OSTree channel drop-in. |
 | `patch-armada-turnip-selection.py` | Scan the configured Decky user's Turnip directory and allow game selections to override the session's stock ICD. |
 | `configure-armada-splash.py` | Let the selected container account own the Steam startup splash state. |
 | `patch-armada-remove-bazaar-pin.py` | Remove Bazaar from the Plasma taskbar pins. |

@@ -7,7 +7,7 @@ output, user settings or Steam data are included.
 
 | Bundle | Files | Source |
 | --- | ---: | --- |
-| runtime | 9 | Freedom system_files at the commit recorded in runtime/lock.json |
+| runtime | 10 | Freedom system_files at the commit recorded in runtime/lock.json |
 | control | 44 | Control v2 at the submodule commit recorded in control/lock.json |
 | compat | 32 | Compat ds v0.0.2 release at the commit recorded in compat/lock.json |
 
@@ -16,6 +16,12 @@ ZIP SHA256, every installed path, file SHA256 and mode. Compat additionally reco
 the original release ZIP name, SHA256, version and droidspaces target. Its payload
 contains every release member, including build-manifest.json, with only the common
 armada-compat/ prefix replaced by usr/share/decky-plugins/armada-compat/.
+
+Runtime also pins armada-decky-sync from the same immutable Freedom revision.
+Its single-bundle seed path works without bootc/rpm-ostree; newer OS-channel
+selection defers fresh Loader installation in a Droidspaces container. The Decky
+account adapter masks the vendor 50-armada-decky-channel.conf drop-in so its
+armada-specific read-only path and channel pre-start do not affect this image.
 
 Control is captured before the box64 adapter. Runtime and Control are installed
 before port-fex-to-box64.py. Compat is installed after the expensive native builds

@@ -1,6 +1,6 @@
 {
   "archive": "payload.zip",
-  "archiveSha256": "6c4db45b1d49f8a6ed5b1a3e48aabfadd725dba706c6c114e2326f1f4d13eac0",
+  "archiveSha256": "7f782dd7fc68d50c588e0603904adbefee10ec6e5e20c5f0627a9a498bfc33e5",
   "files": {
     "usr/lib/armada/armada_fex_thunks.py": {
       "mode": 420,
@@ -13,6 +13,10 @@
     "usr/lib/armada/armada_perf.py": {
       "mode": 420,
       "sha256": "8e161120fc5e539e79f317566faecbb7ebb7120dfd6ea3cdfdda9e43b542e24e"
+    },
+    "usr/lib/decky-loader/armada-decky-sync": {
+      "mode": 493,
+      "sha256": "b673d96ca615eed1104c9c40a1b5fcbc3e3a701c21e9129cf91ade1e83fe0674"
     },
     "usr/libexec/armada/armada-control": {
       "mode": 493,
