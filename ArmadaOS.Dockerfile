@@ -1894,7 +1894,7 @@ EOF_RUN
 COPY scripts/armada/fex /usr/local/libexec/fex
 RUN <<'EOF_FEX'
 set -eux
-/usr/local/libexec/fex/build-fex.sh --jobs "$(nproc)" --install --thunks
+FEX_MIRROR=https://github.com /usr/local/libexec/fex/build-fex.sh --jobs "$(nproc)" --install --thunks
 /usr/local/libexec/fex/install-x86-64-libs.sh
 install -d -m 0755 /usr/local/bin
 install -m 0755 /usr/local/libexec/fex/steam-fex.sh /usr/local/bin/steam-fex

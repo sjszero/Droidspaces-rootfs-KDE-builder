@@ -1674,3 +1674,36 @@ mangohud /home/Gold/.local/bin/sts2-touch-launch /usr/libexec/armada/armada-game
 ### 仍未验证的部分
 
 本轮是代码审查与本地提交，没有重新执行完整 Podman／Docker RootFS 构建、没有部署新镜像或操作真实游戏画面。新版基础镜像首启、Android 显示暂停、HUD 外观和真实触屏验收仍按前节保持待验证。未推送远端，未修改运行中的系统脚本或重启图形会话。
+
+## 2026-12-11 修复 CI 中 FEX 子模块镜像限流
+
+### 现象与取证
+
+用户推送前轮四个提交后触发 Actions run `48787939282`，构建版本为 `main@82d20ab`，job `149993122827` 的第 3 步“构建根文件系统（ArmadaOS/kde）”于 `13:14:09Z` 以退出码 1 结束；上传与发布跳过。通过 `gh api` 下载完整日志，确认失败在 `ArmadaOS.Dockerfile:1895` 的 `EOF_FEX` 层（BuildKit `#146 [customizer 114/130]`）。
+
+完整步骤日志第 3552、3557、3561 行等记录 Vulkan-Headers、fmt、jemalloc 等子模块经 `gh.monlor.com` 下载返回 HTTP 429；第 3591 行明确为 `Failed to clone 'External/Vulkan-Headers' a second time, aborting`。随后清理构建依赖属于 EXIT trap，不是首个错误。上述行号按本轮保存日志的实际换行计数；原始日志在 `~/.cache/armada-ci-48787939282/build-step-complete.log`。
+
+### 根因与修复
+
+- 已有 `build-fex.sh` 默认使用 `https://gh.monlor.com/https://github.com`。主仓库克隆提供直连回退，子模块更新却只有一次带镜像 URL 改写的调用；Git 内置二次克隆仍走同一镜像，429 后直接终止。该脚本在 `970284a..82d20ab` 之间没有变化，日志支持的直接原因是镜像限流，尚未进入 FEX 编译。
+- 仓库：Dockerfile 在实际执行 FEX 构建的命令前设置 `FEX_MIRROR=https://github.com`，使镜像构建直接访问 GitHub。独立脚本保留手动构建的镜像默认值；子模块镜像失败后去除该 URL 改写，直连最多尝试 3 次，间隔 5、10 秒；成功子模块复用，全部失败则返回非零，阻止后续打补丁和编译。固定 FEX 提交 `95d69be58b697a72dadd7fe6c11faeba4eb402a0`、13 项白名单与递归浅克隆选项不变。
+- 容器：备份原 `/usr/local/libexec/fex/build-fex.sh` 后原子替换为仓库修复版，核实内容逐字节一致、root:root、0755；SHA256 为 `9e0f8cce60fc68310f0164de5ceaa83806ae747dc765fce030a491ae4439a354`。仅更新构建辅助脚本，没有重新编译或替换 FEX 二进制。
+
+### 本轮实际验证
+
+- 新增 7 项下载回归测试：镜像成功、镜像 429 后直连、直接模式、瞬态失败后退避恢复、镜像／直连均失败时有限重试，以及 Dockerfile 实际命令向子进程传递直连变量、子进程失败后阻止下游执行；全部通过。
+- 普通用户全套发现 66 项，50 项通过、16 项因需要 root 跳过，耗时 2.951 秒；sudo 补跑原权限测试 16 项全部通过，耗时 0.969 秒。
+- 在隔离目录创建真实 Git 仓库和本地 HTTP 429 服务；镜像阶段实际收到 13 次 429 后，生产函数成功取回 13 个子模块和 1 个嵌套子模块，所有固定 gitlink 均吻合，预先存在克隆的 inode／mtime 不变。此项验证真实 Git 的回退机制，直连目标由测试专用 Git 配置映射到本地 fixture，不代表公网 GitHub 下载成功。安装版函数在完整 fixture 上再次运行返回 0。
+- 经 GitHub API 核对固定 FEX 提交的 `.gitmodules` 和 gitlink，13 项白名单匹配，不包含大型测试二进制仓库。脚本与提取出的 `EOF_FEX` RUN 块均通过 `bash -n`、`shellcheck -S error`；新增测试编译检查和 `git diff --check` 通过。
+
+证据和修复前备份保存在 `~/.cache/armada-ci-fex-fix-20261211/`，包括 `initial-checks.json`、`all-regression.stderr`、`root-permission-tests.log`、`real-git-recovery.json`、`real-git-recovery.log`、`updated-download-tests.log`、`container-install.log` 和 `final-validation.json`。
+
+### 仍未验证的部分
+
+本机实际直连 GitHub 下载固定 Vulkan-Headers 提交 `ee2ec5fd83dafce291024683b50dc89219333076` 时，首次克隆触发 15 秒低速限制（低于 1024 B/s），整个尝试于 35 秒超时；已停止本轮遗留下载子进程。公网 GitHub 下载未获通过证据，不能将隔离 fixture 成功视作 GitHub runner 实测。本轮未执行完整 Podman／Docker RootFS 构建，未重新运行 Actions 或部署新镜像；修复未 commit、未 push，需推送后由新 CI 验证完整 FEX／RootFS 构建。既有 Android 显示暂停、真实游戏出图／触摸、HUD 外观和新镜像首启验收仍待验证。
+
+## 2026-12-11 FEX 下载修复本地提交
+
+用户在修复交付后明确要求创建提交。提交前核对 4 个修改文件和 1 个新增测试文件的内容哈希，均与 `~/.cache/armada-ci-fex-fix-20261211/final-validation.json` 一致；暂存区原为空。Dockerfile 只替换 1 行 FEX 构建调用，脚本、测试与 FEX README 保持上轮已验证内容，本轮仅追加本条维护记录。
+
+将上述 5 个文件归入一个本地修复提交；提交号、完整文件清单和提交后的工作区状态记录在同一证据目录的 `commit-result.json`，以 `git log` 为准。沿用上轮 66 项测试全部覆盖通过的证据，没有因创建提交重复运行测试。本轮未 push、未重新运行 Actions、未执行完整镜像构建；公网下载与镜像级验证的限制保持前节所述。

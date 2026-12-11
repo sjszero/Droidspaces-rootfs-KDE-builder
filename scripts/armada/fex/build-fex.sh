@@ -253,12 +253,35 @@ prepare_source
 # JIT test bins. Without them the build fails late and confusingly, so do it
 # up front; the test-bin repositories are skipped, they are hundreds of MB of
 # guest binaries that only the retired test suite reads.
-git -C "$SRC" -c "url.$MIRROR.insteadOf=https://github.com" \
-    submodule update --init --recursive --depth 1 \
-    External/Catch2 External/Vulkan-Headers External/drm-headers External/fmt \
-    External/jemalloc_glibc External/range-v3 External/rpmalloc External/tracy \
-    External/unordered_dense External/vixl External/xxhash External/zydis \
-    Source/Common/cpp-optparse
+prepare_submodules() {
+    local attempt
+    local -a args=(
+        submodule update --init --recursive --depth 1
+        External/Catch2 External/Vulkan-Headers External/drm-headers External/fmt
+        External/jemalloc_glibc External/range-v3 External/rpmalloc External/tracy
+        External/unordered_dense External/vixl External/xxhash External/zydis
+        Source/Common/cpp-optparse
+    )
+    if [[ "$MIRROR" != https://github.com ]]; then
+        if git -C "$SRC" -c "url.$MIRROR.insteadOf=https://github.com" "${args[@]}"; then
+            return 0
+        fi
+        echo "fex: mirrored submodule transport failed, retrying directly" >&2
+    fi
+    # Keep successful clones and pinned gitlinks; only the transport changes.
+    for attempt in 1 2 3; do
+        if git -C "$SRC" "${args[@]}"; then
+            return 0
+        fi
+        if (( attempt < 3 )); then
+            echo "fex: direct submodule download failed ($attempt/3); retrying in $((attempt * 5)) seconds" >&2
+            sleep "$((attempt * 5))"
+        fi
+    done
+    echo "fex: could not fetch required submodules from GitHub after 3 attempts" >&2
+    return 1
+}
+prepare_submodules
 
 # Patches are applied idempotently: a reverse dry-run that succeeds means the
 # hunk is already in the tree (a cached checkout), otherwise every hunk is

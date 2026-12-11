@@ -44,6 +44,13 @@ install-x86-64-libs.sh               # x86-64 glibc into the RootFS
 `--thunks` is required for graphics: without the thunk DB entries a guest
 `dlopen("libGL.so.1")` fails even though the host libraries are installed.
 
+The image build uses `FEX_MIRROR=https://github.com` to download directly from
+GitHub. Manual builds retain the default mirror; set `FEX_MIRROR` to select a
+transport. If the mirror fails, required submodules fall back to GitHub with up
+to three direct attempts and 5/10-second delays. Successful clones are reused
+and submodule revisions stay pinned to the FEX commit. Exhausted retries abort
+the build before patching or compiling.
+
 ## Verified on this container (Adreno 750)
 
 | Check | Result |
