@@ -1522,6 +1522,12 @@ EOF_SESSION_DEFAULT
 COPY scripts/armada/configure/configure-armada-decky.py /tmp/configure-armada-decky.py
 RUN python3 /tmp/configure-armada-decky.py "${USERNAME}" && \
     rm -f /tmp/configure-armada-decky.py
+# Make downloaded Turnip drivers visible to Decky's configured user and let
+# per-game picks replace Anland's inherited stock ICD while honoring overrides.
+COPY scripts/armada/configure/patch-armada-turnip-selection.py /tmp/patch-armada-turnip-selection.py
+RUN python3 /tmp/patch-armada-turnip-selection.py && \
+    rm -f /tmp/patch-armada-turnip-selection.py
+
 # Armada Control ships from the base image and assumes the hardware accounts:
 # its read path parses /var/home/armada/.config/steamos-manager/state.toml and
 # every session-side helper (steamosctl included) is run through runuser as
