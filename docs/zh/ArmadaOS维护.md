@@ -1194,3 +1194,483 @@ StS2（Steam AppID `2868840`）在 box64 下启动时，RitsuLib 的 Harmony pat
 ### 仍未验证的部分
 
 本轮验证了 Actions 的直接失败点及其修复，未重新运行完整 ArmadaOS RootFS workflow，不能把后续全部构建步骤记为通过。修复按用户指令创建本地提交，尚未推送；未改已发布的 Compat v0.0.2 资产，未重启 Steam、Decky 或图形会话。
+
+## 2026-12-04 新容器环境审查：完整构建成功后的 home 迁移边界
+
+### 现象与事实更新
+
+用户已将环境迁入新构建容器，只完整迁移 `/home/Gold`。用户随后确认漏选桌面开机自启并要求恢复；已于 2026-12-04 22:03（Asia/Shanghai）恢复运行期自启配置，实际重启链路尚未测试。固定镜像下次重建/重装时须使用 `desktop_autostart=true`。GitHub Actions `47299911279` 在 `main@970284a` 上已 completed / success，准备、ArmadaOS/kde 构建、发布三项 job 全部通过；Release `v20261204-084247` 已发布。因此前节“尚未推送、未重新运行完整 RootFS workflow”只代表提交时状态，后续已由用户操作完成。本轮没有重新触发构建。
+
+### 取证结果
+
+- Gold / UID 1001，ArmadaOS-Freedom 44 / aarch64，`/run/systemd/container=droidspaces`，`/var/home -> /home`；systemd running，系统和用户 failed unit 均为 0。磁盘剩余约 133G。
+- builder 在追加记录前干净，本地及远端 main 均为 `970284a`。Compat ds `f81a42b` / v0.0.2 的 32/32 个文件全部匹配正式包。Runtime 5/9、Control 41/44 原样匹配，全部文件存在且权限正确；7 个内容差异属于已知后续 box64 适配改写范围，本轮未从头重放这些改写步骤。
+- armada-control、seatd、session-manager、Decky 正常，采样 PID 稳定；`/run/display.sock` 与 GPU 节点存在。没有 KWin / gamescope / Steam / Plasma / Xwayland 进程。当时 Release 选项关闭桌面开机自启，因此原审查未将无图形会话判作故障；之后用户确认是漏开此选项，并要求恢复。`mode=gamemode` 不证明会话已运行。
+
+### 迁移问题与原因边界
+
+- **Steam 数据边界**：`~/.steam` 和 `~/.local/share/Steam` 实际指向 `/home/armada` 下的对应目录。当前目标中有客户端文件，但没有 steamapps / userdata / config / libraryfolders.vdf。只复制 Gold home 不涵盖链接指向的数据；旧游戏库、前缀与用户配置是否迁入尚无证据，外置库需另核对。
+- **权限变化**：FEX 在 detached HEAD `95d69be58` 上有 3653 个已跟踪脏路径，准确互斥分类是 3621 个纯权限差异、19 个真实文本改动、13 个脏子模块；另有 2 个未跟踪 `.orig`。此前 3632 的粗略 mode 计数含内容变更文件，不能当作纯权限差异数量。`.gitconfig` 以及 FEX / builder / DroidDeck 目录为 0777。未修改 core.filemode、内容、权限或子模块。
+- **覆盖配置**：`/etc/armada/game-tweaks.json` 未迁入；当前工厂配置为 global default、StS2 2868840 default。旧覆盖层 global fast 没有随 home 迁移，StS2 default 仍已保留。`~/.config/armada/container-session.json` 不存在。
+- **开发环境**：git / gh / Python / GCC / ninja / Podman 等存在；clang / cmake / buildah / Node.js / npm / ccache / rg / flatpak 缺失，符合构建选项“开发工具=false”。gamescope、box64、FEX、Steam 文件实际存在，不能仅按通用 RPM 包名判断缺失。
+- **时间状态**：Asia/Shanghai，NTPSynchronized=no。容器共享宿主时钟，此字段不能单独证明时间错误，本轮未启用 NTP 或改时。
+
+### 本轮操作与建议
+
+后续按用户要求核对镜像的 `DESKTOP_AUTOSTART=true` 分支并备份原状态；完成 sudo 授权后已恢复运行期自启配置，详见后节的完成记录。详细报告和原审查证据在 `~/.cache/armada-environment-audit-20261204-2030/`。构建仓库仅修改本维护文档，原审查报告独立保留；未创建新提交或推送。
+
+后续优先核对旧 `/home/armada` Steam 数据与外置库，再按 Git 跟踪模式处理迁移权限并保留真实 FEX 改动；开发前补齐依赖，按实际需求恢复覆盖配置。
+
+### 仍未验证的部分
+
+本轮没有启动图形会话、核对实际桌面/游戏画面、声音、输入或 FPS；没有执行新容器原生编译或新的 Podman build/run，完整 CI 成功来自用户已完成的运行。13 个 FEX 子模块内部差异未逐个分类；未逐字节核对全部迁移 home 或重新校验导入的整包 RootFS 归档，未测外部时钟偏差。以上不能记作通过。
+
+## 2026-12-04 桌面开机自启恢复：授权前的阻塞记录
+本节保留授权前的状态；后续已于 22:03 完成配置恢复，以后节实测结果为准。
+### 现象
+用户确认 Release `v20261204-084247` 构建时漏选桌面开机自启，要求恢复后续容器启动时的自动图形会话；本轮不立即启动、重启图形服务或容器。
+### 取证
+- Gold / UID 1001，ArmadaOS 44，systemd 容器 `droidspaces`；builder `main@970284a`，修改前仅本维护文档有未提交改动。
+- `systemctl get-default` 仍为 `multi-user.target`；`/etc/systemd/system/default.target` 指向 `/usr/lib/systemd/system/multi-user.target`，`display-manager.service` 链接缺失。
+- `zz-holo-autologin.conf` 已有 `User=Gold`、`Relogin=true`、`Session=gamescope-session-steam.desktop`。SDDM 为 `inactive/dead`、`MainPID=0`、`UnitFileState=disabled`。SDDM 的 `[Install]` 仅声明 `Alias=display-manager.service`。
+- `sudo -n true` 需要密码；现有 NOPASSWD 白名单不含 set-default、enable 或链接修改。原生 `systemctl --no-ask-password set-default graphical.target` 返回 1，明确要求交互认证；随后回读确认两处链接均未改变。
+### 根因
+构建使用 `desktop_autostart=false`，落入 Dockerfile 7l 节的非图形默认目标分支。恢复仅需按 true 分支补齐默认目标与 display-manager 链接；原有自动登录配置正确。当前执行阻塞来自未获得 sudo 授权，不是 SDDM 崩溃证据。
+### 修复进度
+- 容器侧：已将原状态备份到 `~/.cache/armada-desktop-autostart-20261204/before.json`；尚未修改系统配置。获得 sudo 授权后，应执行 `systemctl set-default graphical.target` 与 `systemctl enable sddm.service`，均不带 `--now`，再验证链接与单元状态。
+- 仓库侧：构建参数传递完整，Dockerfile 默认 `DESKTOP_AUTOSTART=true`，无需代码修复。仅修正文档中提前写成“已恢复”的措辞并记录真实进度；没有重建镜像、创建提交或推送。下次重建/重装仍需勾选桌面开机自启。
+### 实测结果
+截至本条记录，恢复**尚未生效**：默认目标仍为 `multi-user.target`，display-manager 链接仍缺失，SDDM 未运行。本轮认证失败与当前状态保存在同一备份目录的 `authorization-blocked.json`。没有启动或重启任何图形服务。
+### 仍未验证的部分
+等待现有终端的 sudo 授权后完成实际修改。容器重启后的自动启动、SDDM 自动登录到 gamescope 的全链路、桌面/游戏画面、声音、输入与 FPS 均未验证；不能将配置准备或认证尝试记作恢复成功。
+
+## 2026-12-04 桌面开机自启配置恢复完成（22:03）
+### 现象
+构建 Release `v20261204-084247` 时漏选桌面开机自启，容器进入非图形默认目标。用户要求恢复后续开机自启；本轮仅修改启动配置。
+### 取证
+- 修改前：`systemctl get-default` 为 `multi-user.target`，`display-manager.service` 链接缺失，SDDM 为 `disabled / inactive / dead / MainPID=0`。
+- 自动登录文件已正确配置 `User=Gold`、`Relogin=true`、`Session=gamescope-session-steam.desktop`，无需改写。SDDM 的 `[Install]` 仅含 `Alias=display-manager.service`。
+- 前次无密码的 sudo / systemctl 尝试被认证策略拒绝；用户提供 sudo 凭据后，两项正式配置命令均返回 0。凭据未写入备份、证据文件或仓库文档。
+### 根因
+镜像按 `desktop_autostart=false` 生成默认目标和显示管理器链接。这是构建选项遗漏；Dockerfile 的 `DESKTOP_AUTOSTART=true` 分支和 CI 参数传递已具备所需机制，无需修改构建代码。
+### 修复
+- 容器侧：执行 `sudo systemctl set-default graphical.target` 和 `sudo systemctl enable sddm.service`，均未使用 `--now`。默认目标链接恢复为 `/usr/lib/systemd/system/graphical.target`；显示管理器链接恢复为 `/usr/lib/systemd/system/sddm.service`，与 Dockerfile true 分支一致。
+- 原自动登录文件保持不变。修改前后快照及验证证据保存在 `~/.cache/armada-desktop-autostart-20261204/` 的 `before.json`、`apply-before.json`、`after.json`、`verification.json`；前次认证失败证据独立保留。
+- 仓库侧：仅更新本维护文档，保留授权前记录并明确其历史状态；未修改 Dockerfile、脚本或 workflow，未重建镜像、提交或推送。下次重建/重装需勾选 `desktop_autostart=true`。
+### 实测结果
+- 2026-12-04 22:03:17 +08:00 回读确认 `get-default=graphical.target`、SDDM `UnitFileState=enabled`；最终复核 `systemctl is-enabled sddm.service` 返回 `enabled`，graphical.target 依赖包含显示管理器。
+- 两处链接逐项核对通过；自动登录文件修改前后 SHA256 均为 `46cbc85aca38cf308b798151edd80d4b987cb872d31b6ebba7e2554bc201645c`。
+- SDDM 运行状态仍为 `inactive / dead / MainPID=0`，与修改前一致；未启动或重启 SDDM、Steam、gamescope、Plasma 或容器。自启配置已经恢复，当前未出图符合本轮操作范围。
+### 仍未验证的部分
+没有重启容器，尚未实测下一次启动能否完成 SDDM 自动登录与 gamescope 会话全链路；桌面/游戏画面、声音、输入与 FPS 未新增验证结论。配置验证不能替代实际重启验证。
+
+## 2026-12-05 Linux 游戏原生 Wayland：杀戮尖塔 2 实测与启动助手
+
+### 现象与取证
+
+用户要求用《杀戮尖塔 2》（Steam AppID `2868840`）测试 Linux 游戏使用 Wayland。当前链路为 Gold / UID `1001` → gamescope PID `642`（`--backend anland`）→ Steam PID `731`；游戏通过 box64 运行 Linux x86_64 版本。这里的“原生 Wayland”指游戏窗口协议，CPU 指令仍经过 box64 翻译。
+
+- Steam 会话提供 `GAMESCOPE_WAYLAND_DISPLAY=gamescope-0` 与 `DISPLAY=:0`。初始 Wayland 测试停在 libdecor GTK 插件初始化附近；把 `LIBDECOR_PLUGIN_DIR` 指向空目录后，收到 `libdecor frame on configure rect [P: (0, 0), S: (1920, 1080)]`，并继续初始化图形设备与加载资源。该结论支持绕过 GTK 装饰插件，未定位插件或 box64 内的具体缺陷。
+- Vulkan 无模组直启轮 PID `103373` 持续运行约 `140` 秒，使用 `Vulkan 1.4.363 - Forward+ - Using Device #0: Qualcomm - Turnip Adreno (TM) 750`；Common `823` 项资源预载完成，耗时 `9,041ms`。测试结束先 SIGTERM、再 SIGKILL，仅清理测试游戏。
+- OpenGL 对照轮 PID `104730` 持续运行约 `60` 秒，日志为 `OpenGL API 4.6 (Core Profile) Mesa 27.0.0-devel - Compatibility - Using Device: Mesa - zink Vulkan 1.4(Turnip Adreno (TM) 750 (MESA_TURNIP))`，Common 资源预载完成。该路径是 OpenGL 经 zink 转为 Vulkan，并非硬件原生 OpenGL 驱动；测试以 SIGTERM 收尾。
+- 直启两轮使用 `nomods`，出现的 sentry-godot `csharp_interop_is_main_thread` 缺失与卸载期 static string 警告未阻止资源预载；不能仅以进程存活替代画面或完整游玩验证。
+
+### Steam 提前退出的定位
+
+- 经真实 `steam -applaunch 2868840` 两轮启动，PID `107041` / `108569` 均在约 `50` 秒退出，日志已初始化 Vulkan，并进入 Common 预载。Steam 的 `WaitingGameWindow → Completed` 只表示启动流程结束，不代表游戏持续运行成功。
+- 仅看引擎 `--log-file` 会漏掉异常。沿 `/proc/731/fd/1` 找到 `/home/Gold/.local/share/armada/logs/steam-launch-20261204-222405.log`，第二轮标准错误明确记录 `Unhandled exception`、`System.ArgumentException: Disposable not registered. (Parameter 'weakReference')`，调用栈为 `Godot.DisposablesTracker.UnregisterDisposable → Godot.Collections.Dictionary.Dispose / Finalize → System.GC.RunFinalizers`。
+- 容器 `/etc/armada/game-tweaks.json` 的游戏级预设为 `fast`，与此前已记录的 Godot/.NET 终结器异常相符。直启短轮未触发异常不能证明 fast 稳定；OOM 调整值 `900`、Steam reaper 与锁屏不再作为这两轮退出的已证实原因。没有逐项隔离 fast 的单个参数。
+- 复核 gamescope 完整焦点日志：第二轮全局焦点、输入焦点与键盘焦点均为原生窗口 `0x6` / `appID=2868840`。Server 0 中的 `Steam 大屏幕模式 appID=769` 仅代表 Xwayland 子服务器焦点，不能据此否定原生游戏已获全局焦点。
+
+### 容器与仓库修复
+
+- 新增 `scripts/armada/configure/armada-game-wayland`，容器安装到 `/usr/bin/armada-game-wayland`。助手校验 Wayland socket，设置 `WAYLAND_DISPLAY` / `XDG_SESSION_TYPE=wayland`，移除 `DISPLAY`；没有显式用户覆盖时使用空目录 `/usr/share/armada/libdecor-empty`，透传命令与参数。助手不选择渲染器或禁用模组，各游戏仍需自身支持 Wayland。
+- `ArmadaOS.Dockerfile` 增加 COPY 与条件安装段，仅 `DISPLAY_BACKEND=anland-wayland` 时安装助手和空目录，并在构建期断言目录为空、Python 语法有效。其他后端跳过安装。
+- 容器与仓库助手 SHA-256 均为 `07d81459cbcd4669b8cfa93ccce98513a7e482dc17f0860927265ef02c33c5a2`。正例确认环境改写与含空格参数透传；无 Wayland 显示、显示路径不是 socket 两个负例均返回 `1`。
+- 抽出 Dockerfile RUN 块后，`bash -n`、ShellCheck `0.11.0` error 级检查通过；隔离安装连续两次均返回 `0`，脏插件目录反例返回 `1`，其他后端返回 `0` 且未安装。证据为 `wayland-build-checks.json`。这些检查不代表已重建镜像。
+- 已备份容器游戏配置到 `~/.cache/sts2-wayland-20261204/game-tweaks-before-default.json`，仅将 `2868840.box64Profile` 改为 `default`，其他配置字段回读一致。builder 原有 `configure-sts2-stability.py` 已为无显式游戏级选择的新配置初始化 default，本轮不更改其保留显式选择的行为。
+- 已通过 Steam CEF API 设置并回读以下启动选项；`nomods`、详细日志和测试日志路径只由单轮测试附加，没有持久化到启动选项：
+
+```text
+/usr/bin/armada-game-wayland /usr/libexec/armada/armada-game-launch %command% --display-driver wayland
+```
+
+### default 预设复测
+
+- Steam 无模组轮于 `03:04:28–03:08:40 +08:00` 执行，PID `111428`；首次采样后持续存活 `240` 秒，清理前累计观察 `244.66` 秒。引擎记录约 `66,301ms` 进入主菜单，Common `823` 项预载完成，耗时 `9,581ms`；完整标准错误未出现 `Unhandled exception` 或 `Disposable not registered`。进程由测试脚本 SIGTERM 后 SIGKILL 清理，不能将清理信号记作自然崩溃。结果为 `steam-wayland-default-nomods-result.json`。
+- 同轮环境确认 `DISPLAY` 不存在、`WAYLAND_DISPLAY=gamescope-0`、`LIBDECOR_PLUGIN_DIR=/usr/share/armada/libdecor-empty`、`XDG_SESSION_TYPE=wayland`。Steam 原有 `oom_score_adj=900` 未改变；default 的成功对照进一步支持游戏级 fast 预设相关的稳定性规避。
+- 正常模组轮于 `03:09:32–03:12:44 +08:00` 执行，PID `113469`；首次采样后持续存活 `180` 秒，清理前累计观察 `184.62` 秒。日志确认 `Loaded Mods: 18`、18 个模组逐个初始化完成，约 `67,235ms` 进入主菜单，Common `823` 项预载耗时 `5,837ms`，未出现上述未处理异常。测试以 SIGTERM 主动结束，收尾确认无残留游戏进程。结果为 `steam-wayland-default-normal-result.json`，完整标准错误另存同前缀 `-stdout.log`。
+- 两轮日志仍有 Vulkan loader 消息、sentry-godot 入口点缺失和退出期 static string 警告，分别为 `12` / `13` 条 ERROR 行；本轮通过判据是资源预载完成、规定观察期持续存活且没有终结器未处理异常，不是零 ERROR。正常模组轮由游戏自动写入 modded 配置 / 存档元数据，没有进入战斗。
+- 收尾 gamescope user unit 为 `active/running`、MainPID `538`、`NRestarts=0`，实际 compositor PID 仍为 `642`，Steam PID `731` 未重启。启动选项已写回持久化 localconfig；助手与仓库副本仍逐字节一致，`git diff --check` 通过。最终机器可读核验为 `final-verification.json`。
+
+### 仍未验证的部分
+
+- 用户后续已实测：直接触屏无响应，相对模式虚拟鼠标能点击但指针不可见。后续取证和运行时对照见下一节；不能把早期锁屏阶段的 `Is Paused: true` 用来解释用户已解锁时的输入故障。
+- `gamescopectl screenshot` 返回 `0` 不等于已产生可信游戏截图；default 无模组轮的三个请求均未落盘。Pillow 已完整解码此前两张 PNG：手机截图为 `1116×2480`、RGB 全 `0`；OpenGL 轮 gamescope 截图为 `1280×576`，RGB 均值约 `64.62 / 58.10 / 55.77`，含非黑像素。Android 文件工具对 PNG / 转换后 JPEG 均报告解码失败，不能据此认定原文件损坏；gamescope 截图的画面身份与时效仍未确认，未将其记作游戏出图证据。解码与像素数据为 `image-verification.json`。
+- 声音、FPS 与完整战斗仍未验证。`armada-powerbuttond` 同期反复报告 `systemd-inhibit: Access denied`，属于单独的会话抑制权限问题，未证明它导致游戏退出，本轮未修改或重启该服务。
+- 未重建完整 RootFS / Podman 镜像；未 commit / push，未重启 Steam、gamescope、SDDM、PipeWire、Android consumer 或容器。
+
+## 2026-12-05 原生 Wayland 输入续查：触摸接口与缺失的光标支持
+
+### 现象与证据
+
+用户反馈 Steam 能触摸操作，原生 Wayland 游戏不能直接触摸；相对模式下虚拟鼠标能点击，但指针不可见。复核时 gamescope 仍为 PID `642`，Steam 为 PID `731`；user unit `active/running`、MainPID `538`、`NRestarts=0`。
+
+- Steam 大屏幕窗口属于 Xwayland，游戏属于原生 XDG/Wayland 窗口；这符合前述全局焦点证据。不同客户端是否注册触摸接口、合成器是否实现其光标，是两个独立问题。
+- 用户实际触摸测试的 `10:10:53–10:11:13 +08:00` 期间，journal 密集报告 `[types/seat/wlr_seat_touch.c:197] could not create touch point`。当前源码 `subprojects/wlroots/types/seat/wlr_seat_touch.c:143` 的 `touch_point_create()` 在 seat client 不存在或 `client->touches` 为空时返回 NULL，后续统一打印该错误；内存分配失败也会走相同报错，不能只凭错误文本判断分支。
+- 既有 nodecor 协议日志以及本轮 `touch-pointer-ab-protocol.log` 都显示：gamescope 公告 `wl_seat.capabilities(7)`；游戏调用 `get_pointer` / `get_keyboard`，没有 `get_touch`。游戏同时多次发送 `wl_pointer.set_cursor(..., wl_surface, hotspot_x, hotspot_y)`。这支持触摸透传缺少客户端接收接口，而非触屏事件完全没有到达合成器。
+- 当前 gamescope 源码 `src/steamcompmgr.cpp:5270–5290` 对 Xwayland 焦点选取其 `ctx->cursor`；原生 XDG 分支仍为 `TODO: Implement cursor support`，只打印一次 `NO CURSOR IMPL XDG`。实际 journal 已出现该信息。游戏发送光标图像后，合成器缺少对应支持，是指针不可见的直接证据；`--hide-cursor-delay 3000` 不能单独解释该问题。
+
+### 运行时对照与明确的限制
+
+- 发现 `touch_click_mode` 是运行时 ConVar，`gamescopectl touch_click_mode 1` 可直接把触摸转为鼠标左键。纠正上一轮“必须重启 gamescope 才能测试”的判断：修改启动参数确实要重启，但本项运行时对照不需要。
+- 当前会话已执行 `touch_click_mode=1`，保留供后续真实触摸验收。使用 `WAYLAND_DEBUG=client` 核验收到 `gamescope_private.execute("touch_click_mode", "1")` 对应的 `command_executed()`，不仅看工具返回码。该确认仅证明设置被执行，不证明用户已经能够点击。
+- 发现控制接口查询陷阱：`gamescopectl <convar>` 把空字符串作为第二参数发送，而服务端 `gamescope_private_execute()` 总是构造两个参数。因此无值调用会写入解析结果 `0`，不能用于读取当前值。本轮一度误用了该查询方式，随后已把 `cursor_composite=1`、`paint_cursor_plane=1` 恢复，并重新设置 `touch_click_mode=1`；三项均收到协议执行确认。
+- 本轮直启无模组游戏 PID `280406`，约 `50.06` 秒到主菜单并保持到主动收尾。创建临时 uinput 触屏 `/dev/input/event10`，分别用模式 `4` / `1` 注入两个触点；两轮都没有记录到游戏收到的 pointer motion/button，也没有新触点错误。源码及 `backend_info` 确认 Anland 的 `Is Session Based: false`，不创建 libinput backend，因此该设备没有进入真实输入链。直启轮也未取得焦点验证。结果明确记作 **无效输入对照，不是通过**，`touch-pointer-ab.json` 已写入 `valid_input_test=false`。
+- 测试游戏已清理，临时 uinput 设备已销毁。后续尝试将已运行的 Android Anland Activity 调到前台并唤醒屏幕；在 `10:31–10:32 +08:00` 重新取证时，Android UI 仅暴露系统遮罩，后端仍为 `Is Visible: true / Is Paused: true`，所以没有盲点屏幕或把此次暂停期当作真实触摸验证。没有输入 PIN 或解除系统认证。
+
+### 容器状态、回退与仓库同步
+
+本轮只改变当前 gamescope 会话的触摸模式，没有修改游戏文件、gamescope 二进制、Android consumer 或 Steam 启动选项。游戏的 `box64Profile=default` 保持不变。运行时触摸模式不是持久设置；会话重启或 Steam 后续设置属性可能覆盖它。
+
+在当前 Gold 会话中，左键映射与恢复原透传模式的命令分别为：
+
+```sh
+XDG_RUNTIME_DIR=/run/user/1001 GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl touch_click_mode 1
+XDG_RUNTIME_DIR=/run/user/1001 GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl touch_click_mode 4
+```
+
+仓库侧本轮更新本维护记录，保留现有 Wayland 启动助手与 Dockerfile 安装改动。收尾再次比较助手，容器与仓库逐字节一致；本次读取的 SHA-256 为 `278a9ac0177a41ebc73d481645d4b2db5f389edbdac6737921ff8db0c6445f93`，以本次快照为当前值。没有把尚未取得真实触摸通过证据的映射设为镜像全局默认，也没有把它记作光标修复。取证材料统一保存在 `~/.cache/sts2-wayland-20261204/`：`test-touch-pointer-ab.py`、`touch-pointer-ab*.log` / `.json`、`touch-control-*.log`、`touch-investigation.json`。
+
+### 仍未验证的部分
+
+- Android consumer 解除当前暂停后，需在真实 Steam 启动的原生游戏窗口上验证模式 `1` 的点击、拖动与坐标；当前只有命令执行确认，没有真实触摸通过结论。
+- 原生 XDG 窗口的光标支持仍未修复；实现需要 gamescope 处理客户端光标 surface 并接入光标合成，不能以调整隐藏延时替代。
+- 画面身份及时效的截图验收、声音、FPS 和完整战斗未覆盖。未重建镜像、未 commit / push，未重启图形会话或容器。
+- 测试脚本、环境采样、maps、标准错误片段与逐轮结果均位于 `~/.cache/sts2-wayland-20261204/`。主要入口为 `final-verification.json`、两份 `steam-wayland-default-*-result.json`、`steam-wayland-retry-result.json`、`steam-session-stdout-tail.log`、`default-rounds-gamescope-journal.log`、`image-verification.json`、`wayland-build-checks.json` 与 `steam-launch-options-change.json`。
+
+## 2026-12-05 撤回游戏原生 Wayland，恢复 Xwayland 启动配置
+
+用户决定停止原生 Wayland 显示方案，恢复既有 Xwayland 路径。本轮按该决定回退，不对两种路径的性能差异作量化结论。前两节保留为历史取证，当前配置以本节为准。
+
+### 容器与仓库回退
+
+- 使用 Steam CEF API 恢复 AppID `2868840` 的启动选项，返回 `true`；随后实时回读与 `localconfig.vdf` 磁盘值一致：
+
+  ```text
+  /usr/libexec/armada/armada-game-launch %command%
+  ```
+
+- 已移除原生 Wayland 助手前缀和 `--display-driver wayland`，localconfig 中不再含 `armada-game-wayland`。删除前确认容器 `/usr/bin/armada-game-wayland`、仓库 `scripts/armada/configure/armada-game-wayland` 分别与备份逐字节一致，然后删除两侧助手；确认 `/usr/share/armada/libdecor-empty` 为空且不是符号链接后移除该目录。
+- `touch_click_mode` 恢复为 `4`（透传）。收尾再次设置，协议确认 `execute("touch_click_mode", "4")` 与 `command_executed()`；没有使用会写入 `0` 的无值查询方式。
+- 删除 Dockerfile 的 Wayland 助手安装块，补齐末尾换行后，与 `HEAD 970284a` 的 Dockerfile 逐字节一致，长度均为 `119881` 字节。仓库仅保留维护文档改动。
+- 保留 `/etc/armada/game-tweaks.json` 中 `2868840.box64Profile=default`，回读确认 `cores=all`、`WINENTSYNC=1`、`nice=-5` 不变；保留既有稳定性初始化脚本和全部测试证据。
+
+### 实测结果与备份
+
+`2026-12-05 11:25:05 +08:00` 核验上述配置和清理结果均通过。gamescope PID `642`、Steam PID `731` 均未改变；user unit 仍为 `active/running`、MainPID `538`、`NRestarts=0`。回退开始时用户游戏 PID `289251` 正使用 Wayland，本轮没有向游戏发送终止信号；收尾进程采样已无 `SlayTheSpire2` 进程，未据此推断退出原因。下次启动将使用恢复的配置。
+
+回退前备份与机器可读结果保存在 `~/.cache/sts2-wayland-20261204/rollback-to-xwayland/`：Steam localconfig、两侧助手、原 Dockerfile 的 `.before` 文件，以及 `rollback-result.json`、`final-steam-live-options.json`、`restore-touch-passthrough.log`、`final-touch-passthrough.log`。未删除历史测试材料。
+
+### 仍未验证的部分
+
+本轮未重新启动游戏进行 Xwayland 画面、触摸、光标、声音或战斗验收，也未测量两种显示路径的 FPS 差异。此前 `default` 预设的两轮稳定性证据继续保留，不将其记为本轮 Xwayland 运行验证。未重建镜像，未 commit / push，未重启 Steam、gamescope、SDDM、PipeWire、Android consumer 或容器。
+
+## 2026-12-05 Freedom Control 自定义游戏分辨率
+
+### 现象与定位
+
+Freedom Control 的「游戏设置 → 游戏分辨率」只有 Default、Native 和四组固定尺寸，无法输入任意宽高。源码位置为 `freedom-control/decky/armada-control/src/tabs/Compatibility.tsx`，全局和单游戏分别通过 `gamescope_game_resolution_global` 与 `SteamClient.Apps.SetAppResolutionOverride` 写入 Steam。该设置控制游戏启动分辨率，不是 gamescope 的屏幕输出尺寸。
+
+用户要求改为 fork 源码仓库，并限定 fork 只包含自定义分辨率。已通过 `gh repo fork ArmadaOS-Freedom/freedom-control --clone=false` 创建／确认 `sjszero/freedom-control`，工作分支为 `feat/custom-game-resolution`。提交 `3a341b27e1f2eaaad623b2dd639ab152b1562bad` 已通过 `gh api` 上传至该分支，远端提交与 tree SHA 均与本地一致；常规 Git HTTPS 推送连接超时。提交仅含自定义分辨率源码、相关测试、四语翻译与使用说明，共 `12` 个文件。此前尝试的构建产物补丁方案已撤回；`ArmadaOS.Dockerfile` 与 builder 的脚本、测试保持原样。
+
+### 源码与容器部署
+
+- 新增共享分辨率编辑组件：在预设旁增加「自定义」，输入宽 × 高后显式保存，全局默认和单游戏共用。两边尺寸必须为 `1–16384` 整数；无效输入不写入，保存失败保留草稿，并禁止重复并发保存。
+- 保存使用现有 Steam 接口，增加四语标签与中英文使用说明，以及输入校验、失败重试、读回、禁用状态和并发保存测试。fork 不包含 box64/FEX、启动器、镜像构建或其他功能的修改。
+- 运行容器只替换 `~/homebrew/plugins/armada-control/dist/index.js`。部署副本先复用 builder 已有 `port-fex-to-box64.py` 的前端适配函数，核对后端文件逐字节不变，再通过 Decky 的 `importPlugin` 热重载 Freedom Control。该适配没有写回 fork 源码。
+- 原前端备份为 `~/.cache/freedom-control-custom-resolution/original-index.js`，SHA-256 `395e9b64740457275f8a1fca4d7680fb90e46880fd0e0ccb4e9ba94af065e21e`；部署副本 SHA-256 `dc8e25aee75f92ff7124b5f5dd1110a9aae631a80741567d0d0383e21fcc40ba`。
+
+### 实测结果
+
+TypeScript 检查通过；`npm test` 的 `167` 项测试全部通过，另有 i18n、TF 与触控集成检查通过；`npm run build` 成功，Rollup 用时约 `3.3` 秒。
+
+在当前 Steam 的 CEF/CDP 中打开真实 Freedom Control 面板，分别对全局与 AppID `2868840` 保存 `960x432`，Steam 接口读回和退出重进页面后的宽高均一致。全局宽度 `0`、单游戏高度 `16385` 时保存控件禁用，尝试点击后设置仍保持原值；预设 Native 可正常切回。两个输入框均在面板视口范围内；FEX 与 box64 预设行同时存在。
+
+验证结束后，全局与该游戏的分辨率均恢复为原有 `Native`。本轮 Steam PID `894`、gamescope PID `775`、Decky PluginLoader PID `387`，只热重载插件前端。证据保存在 `~/.cache/freedom-control-custom-resolution/`，包括 `runtime-results.json`、`original-settings.json`、`deployment.json` 与 `custom-resolution-ui.png`；构建与测试日志在 `~/.cache/freedom-control-{typecheck,tests,build}.log`。
+
+### 仍未验证的部分
+
+本轮确认的是面板交互与 Steam 设置保存、读回，没有重启游戏验证实际渲染尺寸或测量自定义分辨率的功耗收益；实体键盘、手柄和 Steam 屏幕键盘输入仍需使用者验收。没有重建 RootFS／Podman 镜像，也没有把 fork 产物写进 pinned-inputs 或修改系统插件种子；重建镜像不会自动包含此功能。上游 PR 尚未创建，builder 维护文档仅在本地更新。
+
+## 2026-12-06 Freedom Control 修复版编译安装（27a9143）
+
+前轮部署仍基于 `3a341b2`。审查确认两个草稿状态问题：单游戏分辨率读取尚未结束时可以编辑，晚到的读回会覆盖草稿；原值已经是 Default 时，重置未改变 value，草稿不会清除。源码提交 `27a91435b6535a8b2246425ffd3d4592f5e90104` 通过读取期间禁用编辑器、重置成功后更新组件 key 处理这两种情况，并带有 6 项 React 19.1.1 回归测试。
+
+### 编译与容器安装
+
+- 在当前 ArmadaOS 容器、Gold（UID 1001）的 `freedom-control` 工作树真实执行 `npm run build`，Rollup 用时 `3.4` 秒，退出码 `0`。源码产物 SHA-256：`039fa1975d9552f655b9368d4e0cc2154dbdce8d36186d6fb9bc9c5c437585dd`。
+- 复用 builder 的 `scripts/armada/port-fex-to-box64.py` 生成部署副本，保留独立 box64/FEX 面板；`node --check` 通过，并核对 Python 后端文件哈希不变。
+- 备份当前前端后，同目录原子替换 `~/homebrew/plugins/armada-control/dist/index.js`，保留原有属主与权限。安装后 SHA-256：`417aa65b378d2cf2428f694acc7bee8a6e881b87eb673a9cfc1f70ae23a3c0e4`；安装前为 `dc8e25aee75f92ff7124b5f5dd1110a9aae631a80741567d0d0383e21fcc40ba`。
+- 使用现有 Steam CEF/CDP 调用 Decky 的 `importPlugin` 热重载 Freedom Control，返回版本 `0.4.3`、组件 `Content`。实际打开默认设置页，游戏分辨率控件、box64 预设和 FEX 预设均存在；全局值仍为 `Native`。未通过测试脚本保存新的游戏分辨率。
+- Decky 为 `active/running`，MainPID `383`、NRestarts `0`；gamescope PID `733`、Steam PID `822`，图形会话未重启。完整安装时间段的 Decky 日志未匹配 ERROR/CRITICAL、Traceback 或加载失败记录。
+
+本轮构建、安装、热重载日志、哈希清单和运行验证位于 `~/.cache/freedom-control-custom-resolution/install-20261206-163546/`，安装前版本为该目录的 `before-index.js`。
+
+### 用户实测反馈
+
+安装修复版后，用户反馈：「实测没问题，就算是比较猎奇的分辨率也可以启动游戏」。据此记录设备端游戏启动验证通过，覆盖用户尝试的自定义分辨率，包括非常规尺寸。本记录依据用户实测反馈；具体宽高和实际渲染缓冲区尺寸未采集。
+
+### 仓库与仍未验证的部分
+源码修复已经存在于 freedom-control 提交 `27a9143`；builder 本轮仅追加此维护记录，保留已有未提交内容，未提交或推送。未把测试版加入系统插件种子或镜像来源，也未重建 RootFS／Podman 镜像，重建镜像不会自动包含本功能。游戏启动已由用户实测确认；实际渲染尺寸、Steam 屏幕键盘和手柄输入仍待单独验证。本轮未重复执行前轮已通过的 173 项自动化测试。
+
+## 2026-12-10 Slay the Spire 2 触屏拖牌读取旧鼠标坐标（调查）
+
+### 现象
+
+用户报告触屏拖卡时卡片卡在左上角，随后补充：卡片抬起后所在位置对应相对模式虚拟鼠标的位置；触屏模式不显示、也不使用该虚拟鼠标。后者为用户现场观察，本轮未另行操作战斗复现。
+
+### 取证
+
+- 现场 gamescope PID `644`、游戏 PID `3553`，启动时间分别为 `2026-12-10 21:43:37`、`21:45:44`，调查收尾不变。gamescope 参数含 `--backend anland --default-touch-mode 4`。
+- 游戏参数虽含 `--display-driver wayland`，但当前 `~/.local/share/SlayTheSpire2/logs/godot.log` 明确记录 `Can't connect to a Wayland display` 和 `Display driver wayland failed, falling back to x11`，游戏环境日志亦为 `displayServer=X11`。`:1` 上的窗口 `0x600002` 的 `_NET_WM_PID=3553`，游戏 fd 7 的 socket peer 为 Xwayland `@/tmp/.X11-unix/X1`。撤回前摘要中「当前原生 Wayland 运行」的推断，以本次实际 X11 连接为准。
+- `~/anland/producers/gamescope/anland_backend/AnlandBackend.cpp` 的 `TouchDown` / `TouchMotion` 透传分支分别调用 `wlr_seat_touch_notify_down` / `wlr_seat_touch_notify_motion`，未在这两个分支同步鼠标位置；映射为鼠标的分支才调用 `wlserver_mousewarp`。
+- 对当前安装的 `sts2.dll` 只读解析 IL，确认 `NMouseCardPlay.<LerpToMouse>d__29.MoveNext()` 将 `Viewport.GetMousePosition()` 返回值传给 `NHandCardHolder.SetTargetPosition()`，然后等待下一帧。`StartCardDrag`、出牌区和取消区判定也读取鼠标位置。
+- 本地「手机端出牌优化」的 `CancelPlayGestureMod.dll` 会读取触点位置来判断取消手势；此次检查到的逻辑未替换原版卡片跟随鼠标的坐标来源。
+- 运行中与磁盘上的 gamescope SHA-256 均为 `7834ae531b37523f90724c72cb0da418c41361cd91ed1ed8ed6b22aeebfcae8b`，`rpm -V terra-gamescope` 返回 `0`。源码分支与程序集调用属于代码证据，不冒充真实拖牌事件抓取。
+
+### 根因判断
+
+代码证据与用户观察相符：触点坐标与游戏读取的鼠标坐标未统一。触屏能够选中卡片，卡片每帧位置却仍来自旧鼠标位置，出牌和取消区域判定也依赖该位置。左上角是旧位置的一种表现，不能据此断言所有运动事件都被重写为 `(0,0)`。光标是否显示是独立的显示状态，隐藏光标不会自动替换游戏的坐标来源。
+
+### 修复方向与本轮改动
+
+建议针对该游戏，在触屏期间同步首个有效触点的绝对坐标到游戏使用的鼠标位置，或由游戏拖牌、出牌和取消判定统一读取触点；光标隐藏可独立保留。实现需要覆盖按下、移动、抬起、取消、焦点丢失及多指，避免重复合成点击。
+
+容器本轮仅保存取证脚本、Python 分析依赖和结果，未修改输入模式、游戏/模组、后端源码或系统配置。仓库仅追加维护记录，保留此前未提交文档内容；按用户限定当前环境的要求，未修改 Dockerfile、构建脚本或固定镜像输入。
+
+### 实测结果
+
+已核实实际显示链路为 Anland → gamescope → Xwayland → Godot X11，并从安装中的游戏程序集确认鼠标取值到卡片目标位置调用。调查期间游戏和 gamescope PID、启动时间不变。详细证据位于 `~/.cache/sts2-touch-investigation/run-20261210-215014/`，其中 `findings.md` 为完整记录，`game-input.il.txt` / `cancel-mod-input.il.txt` 为 IL，`python-tools-provenance.json` 保存分析依赖版本和 SHA-256。
+
+### 仍未验证的部分
+
+未采集同一次真实拖牌的触点与 Godot 内部鼠标坐标时间序列；Godot 触屏模拟鼠标设置及其他模组是否影响事件转换仍未确定。尚未实施修复或完成修复后的战斗拖牌、松手、多指、取消和焦点切换验收；没有用无效的 uinput 注入宣称通过。未重建镜像，未 commit / push。
+
+## 2026-12-11 MangoHud presets 运行时接线修复
+
+### 现象与取证
+
+用户发现当前 MangoHud 显示效果没有按照 `scripts/armada/mangohud/presets.conf`。仓库文件与容器内 `/usr/share/mangohud/presets.conf` 字节一致，SHA-256 均为 `f09812c910ee866e446cb9091128594932cd1dcb8ee3a24dcf028b53d1153095`。旧版 `/usr/share/gamescope-session-plus/gamescope-session-plus`（修复前 SHA-256 `21e3df0adf1bb181217be59f9141ea0bed838951596363874d2161a4b344d39a`）只导出 `MANGOHUD_CONFIGFILE`，没有 `MANGOHUD_PRESETSFILE`，也没有把 `--mangoapp` 接入 gamescope；当时运行的 mangoapp 环境只有 `/tmp/mangohud.*` 配置文件。
+
+### 根因与修复
+
+镜像实例中的 session 脚本未包含仓库已经具备的 MangoHud 接线。Steam 写入的 `preset=N` 没有指向仓库 presets 文件，因此使用了内置 preset。
+
+- 容器：备份旧脚本后，根据当前发行版脚本的真实锚点写入 `MANGOHUD_PRESETSFILE`、`MANGOAPP_OPTION`、`--mangoapp` 和避免重复 mangoapp 的条件。目标脚本 SHA-256 为 `e55a8ab13f02c0b5fb275ac6be96940f6a035a9c64ed096c09241b148dd42242`。
+- 仓库：`scripts/armada/mangohud/gamescope-session-mangoapp.patch`、`presets.conf` 和 Dockerfile 已含对应持久化输入；本轮没有修改它们。当前发行版脚本缺少 patch 第二个 hunk 所需的上游上下文，不能直接把此次手工应用失败当作仓库构建已经通过的证据。
+- 补丁第一次因遗漏 `-p1` 未应用；第二次发生部分 hunk 失败，已恢复原始备份并清除 `.rej`，最终通过精确锚点完整写入。原始备份、应用脚本与 JSON 记录位于 `~/.cache/mangohud-runtime-fix-20261210/`。
+
+### 权限事故与恢复后的实测
+
+本轮替换系统脚本时使用 `cp --preserve=mode,ownership,timestamps`，把 Python 临时文件的 `0644` 权限复制到了目标文件。这是助手引入的事故：用户重启后 journal 明确报告 `203/EXEC Permission denied`，游戏会话无法执行。已用 `chown root:root` 和 `chmod 0755` 修复，清除失败状态后启动原失败服务。以后替换可执行系统脚本应明确指定 `install -m 0755`，并检查属主、权限与执行能力。
+
+恢复后多次采样均为 `active/running`、MainPID `64755`、`NRestarts=0`。目标脚本为 `root:root 0755`，`bash -n` 返回 `0`，无 `.rej`；gamescope PID `64929` 参数包含 `--mangoapp`，mangoapp PID `64983` 环境确认有 `MANGOHUD_PRESETSFILE=/usr/share/mangohud/presets.conf` 和 `MANGOHUD_CONFIGFILE=/tmp/mangohud.Dou7IrBv`，临时配置为 `preset=3`。这证明会话进程与 presets 环境接线已恢复；截图无 OCR 文本不能证明 HUD 外观正确。
+
+### 仍未验证的部分
+
+尚未逐级验收 Steam 性能叠加等级 `1–4` 的实际外观，也尚未取得用户对屏幕恢复后的视觉确认。收尾及本轮补查的 `gamescopectl backend_info` 均报告 `Is Visible: true`、`Is Paused: true`、`Total Presents Queued/Completed: 0/0`。已尝试将现有 Android Anland Activity 调至前台、唤醒并收起系统遮罩，但 UI 层次仍只暴露系统通知／快速设置容器，后端暂停未解除；详细证据见下节补测。`IsPaused()` 也可能因显示休眠请求或 consumer 缓冲区未就绪返回 `true`，不能单凭该值断言 Activity 已暂停。本轮只能确认会话进程与控制链路恢复，不能声称 Android 端正在出图。未重建完整 RootFS／Podman 镜像，不能把当前容器脚本修复称为镜像重建验证。未 commit、未 push。
+
+## 2026-12-11 Slay the Spire 2 按焦点切换触屏模式：接入与实测
+
+### 修复与配置
+
+容器内 `/home/Gold/.local/bin/sts2-touch-launch` 为 `Gold:Gold 0755`，SHA-256 `d4cc907696269c4a9eb386666978a4193be01a04bb99c8b53f0d11e19fa3163b`。包装器每 `0.1` 秒读取 `:0` 根窗口的 `GAMESCOPE_FOCUSED_APP`：AppID `2868840` 持续聚焦至少 `0.08` 秒时设置模式 `1`，失焦设为 `4`。控制调用以 `execute(...)` 与 `command_executed()` 协议回执判定成功；还包含单实例锁、信号转发、异常恢复和 `--watch-pid` 附加模式。此前已验证退出码 `0/1/17` 的传递。
+
+通过 Steam CEF `SteamClient.Apps.SetAppLaunchOptions` 接入包装器，实时 `appDetailsStore.GetAppDetails(2868840).strLaunchOptions` 与磁盘 `localconfig.vdf` 均读回：
+
+```text
+mangohud /home/Gold/.local/bin/sts2-touch-launch /usr/libexec/armada/armada-game-launch %command% --rendering-driver vulkan
+```
+
+`GetLaunchOptionsForApp()` 实际返回启动方式列表，不能用于回读用户启动参数；此前摘要对此接口的描述已纠正。分辨率仍为 `1600x720`，保留现有 mangohud、armada-game-launch、box64 与 Vulkan 参数。
+
+### 真实 Steam 启动、焦点往返与退出实测
+
+- 现有 Steam 接收 `-applaunch 2868840`，请求返回 `0`。实际启动包装器 PID `74856`，其子进程 PID `74861` 继续运行原 armada／Steam reaper 链，游戏 PID `74876`，环境 `SteamAppId=2868840`、`DISPLAY=:1`。本轮没有重启 Steam、gamescope 或 SDDM。
+- `11:59:25` 包装器先设置模式 `4` 并取得协议回执；`11:59:32` 读到游戏焦点后设置模式 `1` 并取得回执。游戏加载 `21` 个模组，记录主菜单耗时 `277,316ms`，Common `823` 项预载完成耗时 `9,732ms`；完成后继续存活直到本轮主动请求关闭。
+- `12:19:57` 通过 Steam 真实 MenuStore 打开主菜单，根属性变为 `GAMESCOPE_FOCUSED_APP=769`，包装器立即设置模式 `4` 且收到执行回执。`12:19:59` 关闭侧栏返回游戏，根属性回到 `2868840`，模式 `1` 再获执行回执。每个阶段均连续采样四次。此前 `steam://open/main` 和 XTest `Ctrl+1` 没有造成焦点变化，不将它们记为通过。
+- `12:21:04` 向经过 PID 与 WM_CLASS 校验的游戏 X11 窗口发送 `WM_DELETE_WINDOW` 正常关闭请求；`12:21:07` 焦点已回到 Steam，包装器设置模式 `4` 并确认。`12:21:21` 游戏／子进程退出后，包装器再次确认模式 `4`，记录 `stopped`、`restored=true`、`signal=0`。后续采样游戏与包装器均无残留，Steam 焦点为 `769`，user unit 仍为 `active`、`NRestarts=0`。退出日志仍有 Godot RID／资源泄漏警告，不能据此声称零错误退出或已获取游戏退出码。
+
+修改前 localconfig 备份、启动项读回和过程证据位于 `~/.cache/sts2-touch-investigation/run-20261210-215014/`；其中 `launch-wrapper-verification-20261211-1150/` 包含采样、`focus-roundtrip.json` 与 `exit-result.json`。实时包装器日志为 `~/.local/state/sts2-touch/events.jsonl`。
+
+### 补测：快速访问面板、游戏强制终止与 Android 显示状态
+
+- `12:30:32` 再次通过现有 Steam 启动测试游戏，包装器 PID `87037`、子进程 `87052`、游戏 `87059`；`12:30:39` 游戏获得焦点后模式 `1` 获得协议回执。本次只覆盖启动期的焦点与清理路径，没有等待或操作战斗存档。
+- `12:31:37` 调用真实 `MenuStore.OpenQuickAccessMenu()`，读回 `sideMenu=2`，四次连续采样均为 `GAMESCOPE_FOCUSED_APP=769`；包装器于 `12:31:37.399` 设置模式 `4` 并确认。`12:31:38` 关闭侧栏并返回运行游戏，四次采样恢复 `2868840`；`12:31:38.843` 模式 `1` 再获确认。证据为 `quick-access-roundtrip.json`。
+- `12:32:08.604` 校验测试游戏 PID、UID `1001`、进程名 `SlayTheSpire2` 和 `SteamAppId=2868840` 后，使用 pidfd 仅向该游戏进程发送 `SIGKILL`。`12:32:09.135` 焦点回到 Steam，模式 `4` 获得回执；`12:32:09.246` 包装器在 `finally` 再次恢复模式 `4` 并记录 `restored=true`、`signal=0`。从发信号到包装器完成恢复约 `0.65` 秒，随后五次采样游戏和包装器均不存在。此处 `signal=0` 是包装器自身未收到信号，不是游戏退出码。证据为 `forced-game-exit.json`；结果只覆盖游戏被强杀而包装器仍能执行清理的情形。
+- Android 初始 UI 为 Operit 加系统通知遮罩；请求将已有 `com.anland.consumer/MainActivity` 调至前台后，顶层应用名称已变为 consumer，但完整 UI 层次仍只暴露 `com.android.systemui` 的 backdrop、notification_panel 和 quick_settings_container。随后 `KEYCODE_WAKEUP`、返回键与一次向上收起手势均没有改变该层次；没有输入系统认证信息。后端前后仍为 `Is Visible: true / Is Paused: true / Presents 0/0`，gamescope PID `64929`、会话 MainPID `64755` 与 `NRestarts=0` 保持不变。本轮未重启图形会话或 Android consumer。
+- 对照 `anland/producers/gamescope/anland_backend/AnlandBackend.cpp:741`，`IsPaused()` 在显示休眠请求、session／target 不可用、`s_pending` 或 consumer 布局未就绪时均可能返回 `true`。未取得正在运行进程的具体分支证据，不能把暂停状态直接归因于 Activity 或锁屏。当前模型不能查看截图内容，无法据截图验收屏幕、HUD 或触摸行为。UI 取证和后端输出分别保存在 `android-ui-observations.json`、`android-foreground-check.json`。
+
+### 仓库与仍未验证的部分
+
+本轮遵守此前“只改当前环境”的范围；builder 仓库只更新本维护文档，Dockerfile、构建脚本和固定镜像输入未改变。包装器及 Steam localconfig 已在当前容器中持久保存，但没有写入镜像，重建到新用户目录后不会自动获得此启动项。未重建镜像，未 commit、未 push。
+
+用户此前已确认固定模式 `1` 能拖牌；本轮自动切换后的真实战斗拖牌、松手／取消区域、多指和设备端触屏反馈仍待验收。已实测 Steam 主菜单与快速访问面板的焦点往返、正常关闭请求和单独强杀游戏进程后的模式恢复。其他覆盖层、图形会话中断、Steam 对整条启动链的强制终止，以及包装器自身被 `SIGKILL` 的情形尚未覆盖；包装器被 `SIGKILL` 时无法执行 Python `finally`，不能承诺自动恢复。Android 后端暂停仍未解除，实际出图与 HUD `1–4` 外观需在显示恢复后验收。
+
+## 2026-12-11 gamescope-session 构建期权限加固
+
+### 事故依据与仓库修复
+
+此前替换会话脚本时，`cp --preserve=mode,ownership,timestamps` 将临时文件的 `0644` 权限带入系统目标，导致下一次启动报 `203/EXEC Permission denied`。运行容器中的恢复已经完成；本轮按用户要求将权限约束固化到 builder，避免镜像构建留下同类不可执行文件。
+
+`ArmadaOS.Dockerfile` 应用 `gamescope-session-mangoapp.patch` 后，先执行 `chown 0:0`、`chmod 0755`，再断言 `stat -c '%u:%g:%a'` 精确等于 `0:0:755`，并用 `test -x` 检查执行权限。保留原有 `bash -n` 和两条 MangoHud 特征检查，任一步失败即由现有 RUN 的 `set -eux` 中止构建。Dockerfile 共新增 6 行，注释放在 RUN 之前，没有引入续行链内注释。
+
+### 实测结果与容器状态
+
+- 从修改前的 HEAD 与修改后的 Dockerfile 分别提取对应 RUN 块，两者的 `bash -n` 和 `shellcheck -S error -s sh` 均返回 `0`；`git diff --check` 通过。
+- 在 `~/.cache/gamescope-session-permissions-20261211/` 创建真实会话脚本的隔离副本，直接提取 Dockerfile 中的权限归一化、断言和内容检查命令执行，只替换目标路径。`root:root 0644` 时，元数据断言、`test -x` 和断言后的完整检查链均返回 `1`。
+- 隔离副本为 `Gold:Gold 0755` 时，元数据断言与完整检查链均返回 `1`；单独的 `test -x` 返回 `0`，证明执行权限检查不能替代属主校验。
+- 将副本设为错误属主及 `0644` 后，完整归一化与检查链返回 `0`，最终元数据为 `0:0:755`；第二次执行仍返回 `0`。副本 SHA-256 始终为 `e55a8ab13f02c0b5fb275ac6be96940f6a035a9c64ed096c09241b148dd42242`，证明这些命令没有改写脚本内容。8 个正反例均符合预期，包含 5 个应失败且实际返回 `1` 的反例。
+- 本轮没有写入运行中的系统脚本，也没有重启图形服务。前后核对脚本哈希与 `root:root 0755` 元数据完全一致；user unit 仍为 `active/running`、MainPID `64755`、`NRestarts=0`，gamescope PID `64929`、mangoapp PID `64983` 保持不变。证据包含 `before.json`、`result.json`、`after-runtime.json`、提取的 RUN 块、验证脚本及各用例日志。
+
+### 仍未验证的部分
+
+本轮实际执行的是新增权限归一化与检查命令，没有重新应用 MangoHud 补丁或执行完整 RootFS／Podman 镜像构建，因此不据此声称上游补丁上下文或完整镜像构建已通过。没有用测试副本启动真实游戏会话，Android 显示暂停与 HUD 外观、真实触屏验收的既有未完成项保持待验收状态。仓库仅修改 `ArmadaOS.Dockerfile` 与本维护文档，未 commit、未 push。
+
+## 2026-12-11 桌面容器自检：权限漏检与安全替换
+
+### 现象、取证与根因
+
+用户要求把桌面“同步上游修复”入口也补上权限处理。实际入口是 `~/Desktop/armada-container-setup.desktop`，执行 `/usr/local/bin/armada-container-setup-gui`，主脚本及 GUI 源码位于 `scripts/armada/container-setup/`，安装副本最初与仓库逐字节一致。
+
+旧 `same_as_template()` 只做内容 diff；隔离副本内容相同、权限为 `0644` 时仍返回 `0`，因此会跳过权限修复。现场 `/usr/libexec/armada/gamescope-startup-wait` 为 `root:root 0644`，内容与缓存仓库渲染结果一致；主 gamescope 会话脚本已经是 `root:root 0755`。这些是权限漏检证据，不据此声称当前图形会话发生了新的启动故障。
+
+### 仓库与容器修复
+
+- 主脚本对 `session-control`、`gamescope-startup` 同时检查内容与 `root:root 0755`，对 `box64-config`、`box64-binfmt-conf` 同时检查内容与 `root:root 0644`。模板完整渲染、可执行脚本通过 `bash -n` 后，才以明确的 `install -o 0 -g 0 -m ...` 安装到目标同目录临时文件；检查内容和元数据后再替换目标，提前失败保留原文件。
+- 新增 `gamescope-session-permissions` 条目，检查 `/usr/share/gamescope-session-plus/gamescope-session-plus` 的属主、权限和可执行性；修复只使用 `chown/chmod`，保留当前脚本与 MangoHud 接线。缺失目标或符号链接返回失败，不自动创建／跟随。GUI 确认提示和组件 README 已更新。
+- 当前容器备份原有两个入口脚本后，使用同目录暂存、明确设置 `root:root 0755`、语法和哈希校验再替换。桌面图标不变，现已调用更新后的入口。原脚本备份为 `~/.cache/container-setup-permissions-20261211/backup-armada-container-setup{,-gui}`。
+
+### 实测结果
+
+- 修改前后主脚本、GUI 的 `bash -n` 和 `shellcheck -S error` 均通过。新增 `tests/test_armada_container_setup.py`，以 root 在隔离目录执行 16 项测试，全部通过且无跳过，耗时约 `0.98` 秒。覆盖同内容坏权限／坏属主、脚本与配置不同权限、渲染／安装／内容校验／替换失败保留原文件、符号链接与缺失文件拒绝、仅修元数据及实际 runner 的 `todo → fixed → ok` 状态。
+- `13:46:56` 在真实环境只检查 5 个相关项，返回 `4`，仅 `gamescope-startup` 为 `todo`。`13:49:05` 使用已安装入口执行 `--no-sync --only gamescope-startup,gamescope-session-permissions --json`，返回 `0`，结果为前者 `fixed`、后者 `ok`。`13:49:43` 对 5 项再次执行，全部 `ok`，没有重复修复。
+- `gamescope-startup-wait` 已从 `0:0:644` 恢复为 `0:0:755`，SHA-256 保持 `893dfec699f2bf7d647e8a641f14d16a6d33318faff1c6c9959d32ce6badfb34`。主会话脚本仍为 `0:0:755`、SHA-256 `e55a8ab13f02c0b5fb275ac6be96940f6a035a9c64ed096c09241b148dd42242`；session-control、box64 配置和 binfmt 文件内容未改。user unit 前后均为 `active/running`、MainPID `64755`、`NRestarts=0`，gamescope PID `64929`、mangoapp PID `64983` 不变；没有重启图形服务。
+
+原始状态、部署记录、测试日志、检查／修复 JSON 与收尾状态保存在 `~/.cache/container-setup-permissions-20261211/`，分别见 `before-runtime.json`、`deployment.json`、`regression-tests.log`、`runtime-check-before.json`、`runtime-fix.json`、`runtime-repeat.json`、`after-runtime.json`。
+
+### 仍未验证的部分
+
+本轮通过桌面入口实际调用的已安装 CLI 验证修复，没有打开 GUI 密码框或完整运行所有安装项，也未重新测试联网同步和镜像构建；联网同步实现没有修改。未重启会话验收下次完整启动。Android 显示暂停、HUD 外观及真实触屏的既有待验收项仍未解决。仓库改动未 commit、未 push，远端仓库及其他容器尚未获得本轮修复。
+
+## 2026-12-11 用户 Turnip 下载目录未显示与选择不生效
+
+用户已将 DD-Turnip 下载至 `~/.local/share/armada/turnip/droiddeck-turnip/`，但找不到使用入口。现场只有 `libvulkan_freedreno.so`（10043496 字节）与 `meta.json`，这是启动器支持的目录布局：选择用户驱动时由启动器生成绝对路径 ICD，不要求下载包自带 ICD。元数据名称为 `DD-Turnip v1.4.0`，Mesa `27.0.0-devel`、commit `f53fafe8992bc5b7fc2d46e25465bded27ae39ba`；库为 aarch64/glibc ELF，SHA-256 为 `799ad47a2a7465bb7aae77ed31fcb7a5118bea357e831fd7f3b2a859081c66eb`，与元数据相符。
+
+根因有两处，均已复现：
+
+- Freedom Control 的 `armada_control/tweaks.py` 将 `USER_HOME` 写死为 `/var/home/armada`。直接以 Gold 家目录调用驱动枚举得到 4 项，而通过正在运行的 Decky 插件 `get_config` 只得到 Stable、Devel、WinNative 3 项。Decky 服务已经设置 `DECKY_USER_HOME=/home/Gold`，但这个模块没有使用它。
+- Anland 会话给 Steam 继承 `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json`。旧 `apply_turnip()` 发现任一 Vulkan 驱动变量就直接返回；独立调用真实已安装函数，设置 `turnipDriver=user:droiddeck-turnip` 后仍保留系统 ICD，清除继承变量才生成用户 ICD。这会使面板选择在当前会话中失效。
+
+仓库新增 `scripts/armada/configure/patch-armada-turnip-selection.py`，并在 Dockerfile 的 Decky 用户配置后执行。补丁让驱动枚举使用 `DECKY_USER_HOME`，未提供时保留上游家目录回退；游戏选择可覆盖继承的上述单一系统 ICD。游戏设置 `env` 中显式提供 `VK_DRIVER_FILES`／`VK_ICD_FILENAMES` 时保持其优先级，继承的非系统驱动路径（含空值）也保持原值。无选择、Stable、缺失或无效驱动仍保留默认路径。补丁先在内存验证两个文件的全部锚点与 Python 语法，再写入；完整标记保证幂等，缺失／重复锚点或残缺补丁直接返回非零。组件 README 已登记新补丁。
+
+容器侧备份了 `/usr/share/decky-plugins/armada-control/py_modules/armada_control/tweaks.py`、`~/homebrew/plugins/armada-control/py_modules/armada_control/tweaks.py` 与 `/usr/libexec/armada/armada-game-launch`。用同目录暂存、语法校验、原属主／权限与哈希校验后原子替换。仅通过 Decky 的 `utilities/enable_plugin` 重新加载 Freedom Control，让 Python 模块读到新路径；Steam、Decky 主服务与 gamescope 会话未重启。重新加载后的真实 `get_config` 已返回第 4 项 `user:droiddeck-turnip / DD-Turnip v1.4.0`。
+
+使用入口：Steam 快速访问菜单 → Decky → Freedom Control → 兼容性 → 选择具体游戏或默认设置 → 高级设置 → 驱动 → Turnip → `DD-Turnip v1.4.0`。该项通过现有设置保存流程应用于下次游戏启动；本轮未修改用户的全局／单游戏驱动选择。用户驱动库仅为 ARM64，x86 原生 Vulkan 仍使用启动器附带的 guest stock manifests，不会凭该下载包获得 x86 版 DD-Turnip。
+
+实测与限制：
+
+- 新增 `tests/test_armada_turnip_selection.py`，12 项测试全部通过（约 0.19 秒），覆盖家目录来源、覆盖优先级、默认回退、幂等、符号链接拒绝、锚点／语法反例不写入；CLI 缺失锚点反例返回 `1`。新增 Dockerfile RUN 块的 `bash -n`、`shellcheck -S error -s sh` 与 `git diff --check` 均通过。
+- 不能把最初 `vulkaninfo --summary` 的 `ERROR_INITIALIZATION_FAILED` 当作驱动完全不可用。独立原生 Vulkan 探针启用普通实例时，系统驱动（Mesa `git-b9d81a5d5d`）与 DD-Turnip（Mesa `git-f53fafe899`）均识别 Adreno 750、创建设备／队列、提交 GPU buffer fill、等待 fence、读回 1024 个 word，全部匹配 `0x1234abcd`，返回 `0`。同一探针额外启用 `VK_KHR_display` 时，DD-Turnip 的枚举返回 `-3`，与 vulkaninfo 的 `I can't KHR_display` 一致；这是这个扩展路径的限制。
+- 用修改后的已安装启动器函数，从继承系统 ICD 的环境生成用户 ICD，再启动上述 GPU 探针，实际返回 Mesa `git-f53fafe899` 且读回通过，验证了用户驱动选择与实际加载链路。
+- 收尾 `plugin_loader.service` MainPID `385`、会话 MainPID `64755` 与修改前一致，均 `active`、`NRestarts=0`。
+
+原文件备份、`before-files.json`、`deployment.json`、插件前后 RPC、12 项测试日志、原生探针源码／二进制及各次 GPU 日志保存在 `~/.cache/turnip-use-investigation-20261211/`。
+
+仍未验证：未在设备屏幕实际点选下拉框或启动完整游戏验收 WSI／出图／稳定性和性能；GPU buffer 回读不代表图形呈现通过。此前 Android 后端暂停、HUD 外观和真实触屏仍待处理。本轮未重建镜像、未 commit、未 push；仓库中的构建接线尚未经过完整镜像构建验证。
+
+## 2026-12-11 四仓库对比与构建输入同步
+
+### 范围与现场
+
+对比当前 `~/Droidspaces-rootfs-KDE-builder`（HEAD `970284a`）与以下三个参考工作副本：
+
+| 参考仓库 | HEAD | 对比用途 |
+| --- | --- | --- |
+| `~/Droidspaces-rootfs-KDE-builder-main` | `7fe428b` | 通用构建入口、发行版模板和文档 |
+| `~/armadaos-freedom` | `2605ebca` | 系统运行脚本、Decky Loader 和设备服务变化 |
+| `~/freedom-control` | `c3fdb0f` | Control v2 插件后续变更 |
+
+三个参考工作副本均与已抓取的 `origin/main` 一致，开始与收尾均无未提交改动。当前构建仓库已有 9 项未提交修改／新增，包含前几轮权限和 Turnip 修复；本轮保留这些修改，没有直接用参考仓库覆盖目录。运行环境复核为 Gold UID/GID `1001:1001`、hostname `ArmadaOS`、Fedora 44，`/run/systemd/container=droidspaces`。之前记录中的 `ID=armada` 不再符合本次现场，当前 `/etc/os-release` 为 `ID=fedora`。
+
+事实纠正：Fedora 43 使用通用 `Fedora.Dockerfile` 和版本参数，并非缺少 Dockerfile。本轮采纳的是上游将 Fedora 43 移出默认 all-wayland 矩阵的支持范围调整，单独指定的 `Fedora-43` 构建目标仍然保留。
+
+### 已采纳的通用构建变更
+
+从 builder-main 的共同基线 `0bdbe2f` 至 `7fe428b` 导出两个提交（`5d2e665`、`7fe428b`）的差异，`git apply --check` 通过后应用，涉及 15 个文件。
+
+- 工作流和 native／QEMU 两个命令行构建入口对 `Arch + kde` 强制选择 `anland-wayland`，避免从不受支持的 X11 组合进入后续校验。
+- `desktop_wayland_targets_json()` 默认列表移除 Fedora 43，同步发布工作流描述和文档；没有删除 Fedora 43 独立目标。
+- Ubuntu 26 的 APT 源组件初始化改为显式 `if/elif`，deb822 的 `Components:` 整行替换为 `main restricted universe multiverse`，保留传统 sources.list 回退，移除失效的音频注释代码。
+- 中文／英文使用文档去掉已废弃的 `-t false` 参数。
+- 对齐本分支实际内容：发行版目标数为 9，英文 Targets 补列 ArmadaOS；Armada Compat 文案从 v0.0.1 改为当前固定的 ds v0.0.2。
+
+本分支的 ArmadaOS 目标支持、构建打包的目标参数及 TUI 下载回退等既有差异继续保留。上游补丁的非 README 文件通过反向 `git apply --check` 复核；两份 README 另外包含本分支的目标数／版本修正。
+
+### Decky 基础镜像漂移风险与修复
+
+`ArmadaOS.Dockerfile` 基础镜像仍使用滚动的 `ghcr.io/armadaos-freedom/armadaos-freedom:testing`。原固定输入只覆盖 9 个 runtime 文件，未包含 `/usr/lib/decky-loader/armada-decky-sync`。Freedom 新版同步脚本需要先从 OS 更新目标决定 stable／preview 通道，而 Droidspaces 镜像已移除 bootc／rpm-ostree／ostree。现场以真实 update-lib 调用 `armada_update_target "$(armada_booted_ref)"`，返回 `RC=1`、目标为空。新版脚本在通道不可得且无已装 Loader 时返回 75 重试；因此后续重建拉到新版基础镜像时，首次启动可能没有可用 Loader。该风险由源码路径和现场通道查询共同支持，本轮没有在完整新版基础镜像上重现首启失败。
+
+另一个未来带入的文件是 vendor drop-in `50-armada-decky-channel.conf`：它增加 `armada-decky-sync --loader-start`，并将 `/var/home/armada/homebrew/services` 设为 `ReadOnlyPaths`，与本镜像的可选构建账号不一致。当前运行容器没有这个通道 drop-in，Loader 仍按单 bundle 路径正常工作。
+
+仓库修复：
+
+1. 从原 runtime 的同一不可变来源 Freedom `06d4485ca6470c15eedc0becd9bb14fb3a7e7062` 固定无通道版 `armada-decky-sync`（101 行、0755），runtime 由 9 个文件增为 10 个文件。原 9 个文件逐字节未变；Control 仍固定 44 个文件、Compat 仍为 32 个。
+2. `install-pinned-armada.py` 仅为 `usr/lib/decky-loader/armada-decky-sync` 增加精确目的路径白名单，拒绝同目录其他脚本或 `.bak` 变体。构建期固定输入安装顺序不变，先覆盖基础镜像脚本，再由现有 Decky 适配器设置用户路径。
+3. `configure-armada-decky.py` 幂等创建 `/etc/systemd/system/plugin_loader.service.d/50-armada-decky-channel.conf -> /dev/null`，利用 systemd 的 `/etc` 优先级屏蔽对应 vendor 通道配置，保留其他 drop-in。原 Loader ELF 架构检查、匹配基础镜像版本的 ARM64 资源下载和构建用户名适配继续生效。
+4. runtime ZIP 按原规则重建：排序文件名、1980-01-01 时间戳、普通文件模式、DEFLATE、无目录条目。archive SHA-256 为 `7f782dd7fc68d50c588e0603904adbefee10ec6e5e20c5f0627a9a498bfc33e5`；重新打包得到相同字节。新增脚本本身 SHA-256 为 `b673d96ca615eed1104c9c40a1b5fcbc3e3a701c21e9129cf91ade1e83fe0674`。
+
+容器侧以只读方式验证：固定脚本应用 Gold 用户／家目录两行适配后，与实际已安装脚本逐字节一致。未向当前系统覆盖 runtime、重跑同步或重启图形会话；该容器本来就没有新版通道脚本／drop-in，因而本轮处理的是未来镜像构建风险。当前 Loader bundle 与 Gold homebrew 版本均为 `v3.3.1-pre1`，无 preview 子 bundle。参考上游目前分别固定 stable `v3.3.1`、preview `v3.3.1-pre1`；本轮没有将 live Loader 切换通道或升级。
+
+### 暂不采纳的变化
+
+- Freedom Control 的热管理 API 与 Y700 `lenovo-tb323fu` 的 ExtremeThermalBoost 依赖 `org.armada.Power`／armada-powerd。现场 `armada-powerd.service` 为 `masked`，设备识别为 `ARMADA_DEVICE_ID=unknown`，不满足该设备功能的使用条件，保持现有屏蔽。
+- 上游 `freqLimits`、GPU MHz 与 CPU policy 上限体系具有通用价值，不能全部归类为 Y700 专属；但它们同时涉及前后端配置契约与功耗守护进程，本轮不整体替换已经验证的 Control 固定包。后续如做 Droidspaces 频率显示，应单独验证本机 sysfs 读取和 Android 权限／控制边界。
+- runtime `armada_perf.py` 对 big 档优先使用 `ARMADA_MIDDLE_CORES`，现场 device-env 未输出该变量，现有 big／little／prime 核列表也为空；在本机属于惰性变化，本轮不更换对应固定文件。
+- OS 级 bootc／OSTree 更新与 Decky 双通道管理、Y700 专属 Steam 分辨率及设备热管理配置不直接迁入容器构建。
+
+### 实测结果与证据
+
+- `python3 -B -m unittest discover -s tests -v` 发现 59 项：普通用户通过 43 项，16 项因真实 root 属主要求跳过；用 sudo 单独补跑这 16 项全部通过，共覆盖 59 项，无失败。新增两项 Decky 集成回归覆盖基础镜像同名脚本覆盖、0755、自定义账号，以及掩码在缺失／普通文件／其他符号链接／已掩码四种初态下的幂等处理。测试根目录均隔离在 `~/.cache`，没有启动服务。
+- 直接执行工作流实际 setup shell：`Arch/kde/x11` 输出 `anland-wayland` 且 PulseAudio 为 none；单独 Fedora-43 和 ArmadaOS 各输出 1 项；all-wayland 输出 5 个发行版 × 8 个桌面 = 40 项，未出现 Fedora-43。native／QEMU 的实际后端条件块也都输出 `anland-wayland`。这验证了选项解析，不代表镜像构建完成。
+- 在隔离目录执行 Ubuntu 源分支：deb822 布局正确规范 Components 且不触碰备用 sources.list；传统布局回退成功；无源文件时分支结束成功。未执行 apt-get update 或下载 Ubuntu 软件包。
+- 5 个改动 shell 文件的 `bash -n`／`shellcheck -S error`、14 个相关 Python 文件的编译检查及 `git diff --check` 通过；工作流 setup、Ubuntu 源 RUN、固定输入安装 RUN、Decky 配置 RUN、Turnip RUN 和固定同步脚本共 6 份内容的 ShellCheck 也全部通过。部分按路径调用 ShellCheck 出现超时，改为标准输入同一内容后全部返回 0；没有通过修改待测代码规避错误。
+- 收尾 Decky `plugin_loader.service` 为 `active/running`、MainPID `382`、`NRestarts=0`、`ReadOnlyPaths` 为空；`armada-decky-sync.service` 为 `active`、`Result=success`；游戏会话为 `active`、MainPID `551`、`NRestarts=0`。这些 PID 仅表示当前状态，不能与前几轮不同启动时刻的 PID 混为同一观察区间。
+
+完整差异、16 个原文件备份、后来追加的测试文件备份、上游两提交补丁、回归日志、状态 JSON、矩阵输出与隔离验证脚本保存在 `~/.cache/armada-repository-review-20261211/`。关键文件为 `upstream-builder-two-commits.patch`、`regression-tests.log`、`root-permission-tests.log`、`static-checks.json`、`behavioral-validation.json`、`shellcheck-run-blocks.json`、`runtime-final-state.json`、`final-review.json`、`git-status-final.txt`。
+
+### 仍未验证的部分
+
+本轮完成四仓库对比、兼容调整与脚本层验收，没有执行完整 Podman／Docker RootFS 构建、没有部署新镜像或验收新版基础镜像的首次启动。`:testing` 仍是滚动基础标签，固定这个同步文件不能保证其余所有系统输入不漂移；未来 Loader 资源版本／网络下载、systemd 首启顺序及全桌面运行仍需镜像级验证。三个参考仓库保持原样，当前构建仓库未 commit、未 push。此前 Android 后端暂停、真实游戏出图／触摸和 HUD 外观验收仍待处理，本轮没有将这些项目标为完成。
+
+
+## 2026-12-11 提交前代码审查与验证
+
+用户明确要求审查全部待提交改动并创建本地提交。审查基线为 `970284a`，开始时暂存区为空，工作区包含 28 个修改文件与 3 个新增文件。按权限修复、用户 Turnip 选择、构建入口与 Decky 固定输入、维护记录四个主题组织提交；提交结果以本地 `git log` 和下述证据目录中的 `commits.json` 为准。
+
+### 审查结论
+
+- 已逐段核对全部代码差异、新增补丁和测试，并阅读真实 runtime／Control 固定包中的启动器、驱动枚举和同步脚本。权限修复在渲染、安装、内容校验、替换失败时保留目标；主会话脚本只调整元数据。Turnip 在用户环境设置之后应用，显式 Vulkan 环境覆盖和缺失驱动回退得以保留。
+- 核对 Dockerfile 执行顺序：runtime／Control 固定输入先安装，之后执行 box64 适配，再配置 Decky 与 Turnip。上游新版 Decky 双通道布局仍在顶层保留 stable Loader 和版本文件，固定的单 bundle 同步脚本可以读取该布局；仅屏蔽同名通道 drop-in。
+- runtime ZIP 的全部路径、逐文件校验和与归档校验和由安装器及回归测试验证；前轮记录的原 9 个成员不变、10 文件 ZIP 可复现和来源比对证据已复核。未发现本轮范围内需要阻止提交的新问题，未追加功能修改。
+
+### 本轮实际验证
+
+- 普通用户重跑全套：发现 59 项，43 项通过、16 项因需要 root 跳过，退出码 0；sudo 单独补跑权限测试 16 项全部通过、无跳过，退出码 0，覆盖全部 59 项。
+- 从仓库的真实 runtime／Control bundle 在隔离目录重新安装，实际运行完整 `port-fex-to-box64.py` 后应用 Turnip 补丁，两步均成功；二次应用补丁内容、权限和 mtime 不变。对真实生成启动器的 `apply_turnip()` 运行 3 项优先级验证：继承系统 ICD 可替换、继承自定义 ICD 保留、游戏设置中显式系统 ICD 保留。box64 与 FEX 两层均保留。
+- `git diff --check` 通过；已核对前轮 16 项行为验证和 shell／Python 静态检查。完整文件清单、root／普通用户测试日志、真实 bundle 集成日志及审查结果保存在 `~/.cache/armada-precommit-review-20261211/`。
+
+### 仍未验证的部分
+
+本轮是代码审查与本地提交，没有重新执行完整 Podman／Docker RootFS 构建、没有部署新镜像或操作真实游戏画面。新版基础镜像首启、Android 显示暂停、HUD 外观和真实触屏验收仍按前节保持待验证。未推送远端，未修改运行中的系统脚本或重启图形会话。
