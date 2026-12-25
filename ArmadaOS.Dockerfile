@@ -1509,6 +1509,14 @@ TimeoutStopSec=12
 TimeoutStopFailureMode=kill
 EOF_GAMESCOPE_UX
 EOF_RUN
+# Opt-in per game only; no PRISM variables in the desktop or gamescope session.
+COPY scripts/armada/anland/armada-prism.sh /tmp/armada-prism.sh
+RUN if [ "$ENABLE_mesa_ARG" = "true" ] && [ "$DISPLAY_BACKEND" = "anland-wayland" ]; then \
+        bash -n /tmp/armada-prism.sh && \
+        install -m 0755 /tmp/armada-prism.sh /usr/bin/armada-prism && \
+        test -x /usr/bin/armada-prism; \
+    fi && rm -f /tmp/armada-prism.sh
+
 # Use Zink over the shared Turnip driver for the ARM Steam UI on Anland.
 # Native KGSL GL fails CEF's GBM/dma-buf sharing; XRandR needs early real symbols.
 COPY scripts/armada/anland/armada-steam-anland.sh /usr/libexec/armada/steam-anland-env

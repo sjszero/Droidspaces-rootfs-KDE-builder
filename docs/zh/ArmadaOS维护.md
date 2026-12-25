@@ -2139,3 +2139,11 @@ Android Anland app       ──consumer hello──┘   （监听 /data/local/D
 `tests/test_armada_pinned_pipeline.py`（2 项）：只用仓库内三套 bundle 在临时根回放 `port-fex-to-box64.py` + `patch-armada-turnip-selection.py` + `patch-armada-session-socket.py` + `patch-armada-container-desktop-mode.py`，断言 rc=0、产物 `ast.parse`/`json.loads` 通过、二次回放全树不变。这样下次 pin 刷新如果上游改坏精确锚点，不用等镜像构建就能发现。
 
 全套测试：`python3 -m unittest discover -s tests` → **131 项 OK（skipped=16）**。
+
+## 2026-12-25：Anland PRISM 的可选挂载与单游戏入口
+
+- 现象与取证：K1 Flash 已能加载（PRSN v5，15 层），但原配置只有 `/dev/input`。原探针以 `uint64_t[]` 读取状态，错把 `pNext` 当成 backend。按 `tu_prism_status` 布局重测，建会话后 `backend=0 npu=0 frames=0 generated=0 flow_us=0`；连上 socket 也不等于执行了 DSP 指令。
+- 容器：sysfs 核对 `adsprpc-smd` 为 473:0 后，在没有 nodev 限制的 `/dev` 建立仅 root 可访问的临时节点，`O_RDWR` 成功。Fedora FastRPC 1.0.9 查找的是 `/dev/fastrpc-cdsp`，与 Android 布局不同。未改 SELinux、secure 节点或正在运行的图形会话。已安装 `/usr/bin/armada-prism`。
+- 仓库：仅 `ArmadaOS + anland-wayland + enable_mesa=true` 追加普通节点和 `/data/local/anland-prism:/run/anland-prism:ro`。原来的输入设备只读绑定保留；新配置只影响新导入的容器。先在 Android 端准备服务目录，再启动容器；游戏用 `armada-prism %command%`，只在存在 socket 时默认请求 NPU。没有全局设置 CHROMAPRISM。此变更不打包 ChromaVK、K1 权重或 Android 服务。
+- 验证：生成的配置只有一个 `bind_mounts` 键，3 个新增用例覆盖开关、缺失 socket、显式覆盖及缺参。全套 134 项，跳过 16，失败 0。中文手动构建入口允许关闭 `publish_release`，便于只保留 Actions artifact。
+- 尚未验证：重建镜像的首次导入、Android 宿主目录绑定、真实 V75 负载、游戏中插帧和帧时间。仅有设备可打开不能证明 NPU 已工作。

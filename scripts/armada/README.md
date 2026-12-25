@@ -40,6 +40,7 @@ matching directory rather than at the root, and update the `COPY` lines in
 |---|---|
 | `armada-gamescope-startup.sh` | Read the startup FIFO without a deadline when the Anland consumer is absent. |
 | `patch-armada-gamescope-startup.py` | Patch the vendor session for Anland startup and optional fullscreen mode. |
+| `armada-prism.sh` | `armada-prism %command%` opts one game into ChromaVK TSR. Start the Android Anland PRISM helper before starting the container so the IPC directory exists. No global injection, no automatic frame generation; ChromaVK and K1 weights are separate prerequisites. |
 | `armada-steam-anland.sh` | Force Zink/Turnip and the XRandR preload for the Steam client under Anland. |
 | `patch-armada-plasma-session.py` | Give the standalone Plasma session an Anland producer environment. |
 | `patch-armada-container-desktop-mode.py` | Point Armada Control's desktop-mode read at the container session state. |

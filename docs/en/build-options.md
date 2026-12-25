@@ -107,7 +107,8 @@ Native and QEMU builds generate `container.config` from the effective build opti
 | Docker enabled | `net_mode=nat`; otherwise keep the app default |
 | Snapdragon GPU support enabled | `enable_gpu_mode=1` |
 | Anland Next | `bind_mounts=/data/local/tmp/awl:/run/anland` |
-| ArmadaOS (all supported desktops and backends) | `bind_mounts=/dev/input:/dev/input:ro`, a read-only input-device directory bind |
+| ArmadaOS (all supported desktops and backends) | Keep `/dev/input:/dev/input:ro` in `bind_mounts` |
+| ArmadaOS + Anland Wayland + `enable_mesa=true` | Append `/dev/adsprpc-smd:/dev/adsprpc-smd,/data/local/anland-prism:/run/anland-prism:ro` to the same line. The ordinary FastRPC node retains host permissions. Android prismd needs only the IPC directory, not the secure node or vendor mounts. |
 | `enable_zh_tz=true` (Chinese locale and Shanghai timezone) | `dns_servers=114.114.114.114` |
 
 Mount paths are set through `bind_mounts`; environment variables cannot be set through this file. When the host kernel does not support user namespaces, the corresponding KDE option remains checked but disabled and unavailable.
