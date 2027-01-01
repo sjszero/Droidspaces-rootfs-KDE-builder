@@ -9,6 +9,7 @@ die() {
 install_packages() {
     chinese=$1
     . "${ROOTFS_DIR:-}/etc/os-release"
+    optional_qt6=false
     case "$ID" in
         debian|ubuntu)
             set -- apt-get install -y --no-install-recommends fcitx5 fcitx5-config-qt \
@@ -16,8 +17,14 @@ install_packages() {
                 fcitx5-frontend-qt5 fcitx5-frontend-qt6
             ;;
         fedora)
-            set -- dnf install -y --setopt=install_weak_deps=False fcitx5 fcitx5-configtool \
-                fcitx5-gtk2 fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6
+            set -- dnf install -y --setopt=install_weak_deps=False fcitx5 \
+                fcitx5-gtk2 fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5
+            # Ported from parent 86812aba: native Wayland input remains usable
+            # while fcitx5-qt6 catches up with Fedora's exact Qt6 ABI dependency.
+            case "${DISPLAY_BACKEND:-}" in
+                anland-wayland) optional_qt6=true ;;
+                *) set -- "$@" fcitx5-qt6 fcitx5-configtool ;;
+            esac
             ;;
         arch|archarm|archlinux)
             set -- pacman -S --noconfirm --needed fcitx5-im
@@ -28,6 +35,16 @@ install_packages() {
         set -- "$@" fcitx5-chinese-addons
     fi
     "$@"
+    if [ "$optional_qt6" = true ]; then
+        qt6_locked=$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' qt6-qtbase 2>/dev/null || true)
+        dnf install -y --setopt=install_weak_deps=False --best --skip-broken \
+            ${qt6_locked:+"$qt6_locked"} fcitx5-qt6 fcitx5-configtool
+        for package in fcitx5-qt6 fcitx5-configtool; do
+            if ! rpm -q --quiet "$package"; then
+                printf 'install-fcitx5: warning: skipped %s due to unresolved dependencies\n' "$package" >&2
+            fi
+        done
+    fi
 }
 
 append_config() {

@@ -1,0 +1,26 @@
+{
+  "base_revision": "37638a307b64c85ae3d6e53b182e160efb570e3e",
+  "patch_sha256": "5259c4c0f26babdab664c950b2071db149773972e1a6e834a47c526ab9282226",
+  "files": {
+    "producers/gamescope/ArmadaOS_v5/build.sh": {
+      "before": "f4b44900378f1772b89f9ba3ceaf35a22274380a741f69484a003c5361aa3743",
+      "after": "63933a77f23452eae3c414d00a6eac4be7acb39f2ae75bb2a4c03d25da17cf95"
+    },
+    "producers/gamescope/ArmadaOS_v5/gamescope.patch": {
+      "before": "0c838ee0437e7a00ef9426cc55ed2c5dddae6a651859250864e44085a5f5b5da",
+      "after": "f10e954c892f8d30d32fdf8c01bae48f7d1d42a8af075e9798196f75d9454f9c"
+    },
+    "producers/gamescope/ArmadaOS_v5/sources.conf": {
+      "before": "d2174c0a4f303efeb660388a33b60fd353284f49b43f6d1b118a208ae5583e8f",
+      "after": "356f676ba94e1754e98f5c1b67fad059607a5429620651e134bd254ce5516db9"
+    },
+    "producers/gamescope/anland_backend/AnlandBackend.cpp": {
+      "before": "dc55044a235959cbfe14b39a530ddbb44791455e27f2eabdcf5bd1d12fd91603",
+      "after": "226350636ae96f5d10696f988af1d6fdae4cd050c41713bcf70724f2ebfa1b32"
+    }
+  },
+  "gamescope": "4246b87f49d6116d5f863131dcc401fc52840644",
+  "freedom": "757ff7ae84022c518ca208b2d5800642129a0692",
+  "native_patch_count": 44,
+  "terra": "96445611095dc1ac9aadf5eb520eb0bcbf7fec5c"
+}

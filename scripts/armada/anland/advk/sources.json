@@ -1,0 +1,25 @@
+{
+  "repository": "https://github.com/Project-ChromaOS/Mesa-Chromaos.git",
+  "revision": "8f1acdc23e1966f646c709c099e3dbe8a2620e06",
+  "driver": "advk",
+  "kernel_driver": "kgsl",
+  "rust_wraps": {
+    "syn-2-rs": {
+      "url": "https://static.crates.io/crates/syn/2.0.87/download",
+      "sha256": "25aa4ce346d03a6dcd68dd8b4010bcb74e54e62c90c573f394c46eae99aba32d"
+    },
+    "proc-macro2-1-rs": {
+      "url": "https://static.crates.io/crates/proc-macro2/1.0.86/download",
+      "sha256": "5e719e8df665df0d1c8fbfd238015744736151d4445ec0836b8e628aae103b77"
+    },
+    "quote-1-rs": {
+      "url": "https://static.crates.io/crates/quote/1.0.35/download",
+      "sha256": "291ec9ab5efd934aaf503a6466c5d5251535d108ee747472c3977cc5acc868ef"
+    },
+    "unicode-ident-1-rs": {
+      "url": "https://static.crates.io/crates/unicode-ident/1.0.12/download",
+      "sha256": "3354b9ac3fae1ff6755cb6db53683adb661634f67557942dea4facebec0fee4b"
+    }
+  },
+  "prism_extension": false
+}

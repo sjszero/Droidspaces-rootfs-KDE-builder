@@ -121,18 +121,41 @@ jobs:
     name: 更新 GitHub 滚动 Release
     needs: [prepare, build-zh, build-en]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
     steps:
       - uses: actions/checkout@v5
 
-      - name: 下载全部构建产物
-        uses: actions/download-artifact@v7
-        with:
-          pattern: '*-rootfs'
-          merge-multiple: false
-          path: downloaded-rootfs
+      - name: 确保滚动 tag 与 Release 存在
+        if: ${{ inputs.verify_only != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_notes="正在上传构建产物..."
+          tag_ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG"
+          if gh api "$tag_ref" >/dev/null 2>&1; then
+            echo "保留已有滚动 tag，全部上传完成后再更新：$RELEASE_TAG"
+          else
+            echo "创建滚动 tag：$RELEASE_TAG"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA"
+          fi
 
-      # Preserve artifact directories until the index has rejected duplicate image names.
-      - name: 将超限 tar.xz 打包为 ZIP 分卷
+          release_list="$RUNNER_TEMP/rootfs-releases.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$release_list"
+          if ! jq -e --arg tag "$RELEASE_TAG" 'any(.[]; .tag_name == $tag)' "$release_list" >/dev/null; then
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Droidspaces 全桌面 Wayland RootFS" \
+              --notes "$release_notes" \
+              --draft \
+              --latest=false
+          fi
+
+      # Port parent eed4c298 without dropping this fork's ZIP-volume support.
+      - name: 准备分卷工具
         run: |
           set -euo pipefail
           packages=()
@@ -144,30 +167,33 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "${packages[@]}"
           fi
-          mapfile -d '' -t asset_dirs < <(find downloaded-rootfs -type f -name '*.tar.xz' -printf '%h\0' | sort -zu)
-          for asset_dir in "${asset_dirs[@]}"; do
-            bash scripts/split-release-assets.sh --assets "$asset_dir" --limit $((1900 * 1024 * 1024))
-          done
 
-      - name: 生成双语索引
+      - name: 逐镜像下载、校验、上传并释放磁盘
         env:
+          GH_TOKEN: ${{ github.token }}
           BUILD_ID: ${{ needs.prepare.outputs.build_id }}
-          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           BUILD_MATRIX_ZH: ${{ needs.build-zh.outputs.matrix }}
           BUILD_MATRIX_EN: ${{ needs.build-en.outputs.matrix }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
         run: |
           set -euo pipefail
           matrix="$(jq -cn --argjson zh "$BUILD_MATRIX_ZH" --argjson en "$BUILD_MATRIX_EN" '{zh:$zh,en:$en}')"
-          bash scripts/generate-rootfs-manifests.sh \
-            --assets downloaded-rootfs \
-            --matrix "$matrix" \
-            --build-id "$BUILD_ID" \
-            --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}" \
-            --output release-assets/rootfs.json
-          jq 'map(select(.language == "zh"))' release-assets/rootfs.json > release-assets/rootfs_zh.json
-          jq 'map(select(.language == "en"))' release-assets/rootfs.json > release-assets/rootfs_en.json
-          find downloaded-rootfs -type f -name '*.tar.xz*' -exec mv -t release-assets -- {} +
+          flags=()
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            flags+=(--verify-only)
+          fi
+          python3 scripts/stream-rootfs-release.py \
+            --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --tag "$RELEASE_TAG" --build-id "$BUILD_ID" --matrix "$matrix" \
+            --work-dir "$RUNNER_TEMP/rootfs-stream" --output release-assets \
+            --expected-assets "$RUNNER_TEMP/rootfs-expected-assets.txt" "${flags[@]}"
 
+      - name: 生成发布说明
+        env:
+          BUILD_ID: ${{ needs.prepare.outputs.build_id }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+        run: |
+          set -euo pipefail
           total_count="$(jq 'length' release-assets/rootfs.json)"
           zh_count="$(jq 'length' release-assets/rootfs_zh.json)"
           en_count="$(jq 'length' release-assets/rootfs_en.json)"
@@ -216,49 +242,12 @@ jobs:
           } >> "$notes_file"
           echo "ROOTFS_RELEASE_NOTES_FILE=$notes_file" >> "$GITHUB_ENV"
 
-      - name: 创建或更新滚动 Release
+      - name: 最后上传 RootFS 索引
         if: ${{ inputs.verify_only != true }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          release_notes="$(cat "$ROOTFS_RELEASE_NOTES_FILE")"
-          tag_ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG"
-          if gh api "$tag_ref" >/dev/null 2>&1; then
-            echo "更新已有滚动 tag：$RELEASE_TAG"
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
-              -f sha="$GITHUB_SHA" -F force=true
-          else
-            echo "创建滚动 tag：$RELEASE_TAG"
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA"
-          fi
-
-          release_list="$RUNNER_TEMP/rootfs-releases.json"
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$release_list"
-          if ! jq -e --arg tag "$RELEASE_TAG" 'any(.[]; .tag_name == $tag)' "$release_list" >/dev/null; then
-            gh release create "$RELEASE_TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Droidspaces 全桌面 Wayland RootFS" \
-              --notes "$release_notes" \
-              --draft \
-              --latest=false
-          fi
-
-      - name: 上传 RootFS 资产
-        if: ${{ inputs.verify_only != true }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          expected_count="$(jq -er 'length' release-assets/rootfs.json)"
-          mapfile -t images < <(find release-assets -maxdepth 1 -type f \
-            \( -name '*.tar.xz' -o -name '*.tar.xz.sha256' \) -print | sort)
-          [ "${#images[@]}" -eq "$expected_count" ]
-          mapfile -t assets < <(find release-assets -maxdepth 1 -type f \
-            ! -name 'rootfs*.json' -print | sort)
-          [ "${#assets[@]}" -ge "$expected_count" ]
-          gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           gh release upload "$RELEASE_TAG" \
             release-assets/rootfs.json \
             release-assets/rootfs_zh.json release-assets/rootfs_en.json \
@@ -272,7 +261,7 @@ jobs:
           set -euo pipefail
           release_notes="$(cat "$ROOTFS_RELEASE_NOTES_FILE")"
           expected="$RUNNER_TEMP/rootfs-expected-assets.txt"
-          find release-assets -maxdepth 1 -type f -printf '%f\n' | sort > "$expected"
+          test -s "$expected"
           release_json="$RUNNER_TEMP/rootfs-release.json"
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -ce \
             --arg tag "$RELEASE_TAG" '
@@ -284,6 +273,8 @@ jobs:
               gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
             fi
           done < <(jq -r '.assets[] | [.id, .name] | @tsv' "$release_json")
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
+            -f sha="$GITHUB_SHA" -F force=true
           gh release edit "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Droidspaces 全桌面 Wayland RootFS" \

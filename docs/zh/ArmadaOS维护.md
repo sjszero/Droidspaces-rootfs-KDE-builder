@@ -2195,3 +2195,125 @@ Android Anland app       ──consumer hello──┘   （监听 /data/local/D
 - 构建方式：`gh api repos/ArmadaOS-Freedom/freedom-control/tarball/889fb2fe`（`git clone` 经 `gh.monlor.com` 403、经 `gh-proxy.com` 超时）；`dnf install nodejs22 npm`（容器原本无 node）；在 `decky/armada-control` 下 `npm ci`（224 包，28s）+ `npm run build`（v0.4.3，rollup 12.8s）。
 - 验证：重打包沿用 12-24 的 `repack.py` 规则（runtime 19 文件，二次运行幂等）；`node --check dist/index.js` 通过；新增/变化 Python 文件 `py_compile` 通过；runtime bundle 内 `channel_selection.py` 确认含 `read_selected_channel` 与 `DEFAULT_STATE_PATH`。测试套件 **145 项 OK（skipped=16）**，其中 `test_armada_pinned_pipeline.py` 已在隔离根用新 bundle 回放 `port-fex-to-box64.py` 等适配器，说明新 control 树的精确锚点仍成立。
 - 未验证：未重建镜像（等 CI）；新 bundle 未装进运行中容器。
+
+## 2026-12-27：PRISM 资产包扩为 21 文件并加入管理超分/插帧的 Decky 插件
+
+- 需求与取舍：只把上游三件与容器可用性无关的东西整合进镜像构建——`chromaos-prism` 1.1.0 的三份 PRSN 权重、`chromaos-prism-ffx` 1.0.0 的 FFX 桥、`chromaos-hud` 1.1.0-2 的采集器 HUD——其余（V79 `prismd` 守护、`/etc/sudoers.d/chromaos-hud`、DDR helper、`repo.code002.xyz` 系统仓库配置）留在主线，因为 Droidspaces/ArmadaOS 容器里没有它们依赖的服务与权限模型。
+- 取证：三个 RPM 均来自 `https://repo.code002.xyz/rpm/45/aarch64/`，SHA256 分别为 `be468d4c…`（prism）、`e15aa01c…`（prism-ffx）、`ad3655a2…`（hud），`rpm -qpR` 显示 hud 硬依赖 `python3-pyqt6` + `layer-shell-qt` + `qt6-qtwayland` + `vulkan-loader` + `sudo`；完整 `python3-pyqt6` 会带进 11 个包 59 MiB（其中 `qt6-qtpdf` 单独 23.3 MiB），而 HUD 只用 QtWidgets，所以 Dockerfile 只装 `python3-pyqt6-base`（已用 `dnf download` + `rpm2cpio` 解包后以 `PYTHONPATH` 回放 `chroma_hud.py --help` 验证可加载）。三个 RPM 的 scriptlets 均为空，覆盖安装不写 RPM 数据库。
+- 驱动开关取证（Mesa-Chromaos `add82fda88f`）：`CHROMAPRISM` 接受 `inplace`/`900p`/`1080p`/`1440p`/`1440p32`/`2136p`/`1068p`/`1280p`/`ultra32`/`half`/`ns2`/`WxH`；`CHROMAPRISM_SHARP` 默认 0.45；模型由 `PRISM_SR_MODEL` 指定并在 `PRISM_NN_SR=1` 时启用；`CHROMAPRISM_FG` 虽然被读入 `auto_fg`，自动呈现路径并不据此生成额外帧，所以插件把 DX12 插帧标为**实验性**，并注明 FFX 桥只负责传递运动矢量/深度数据、不等于倍帧。
+- 仓库：`scripts/armada/pinned-inputs/prism/` 新增 `pack.py`（从校验和钉死的 RPM 抽 14 个系统资产，改写 `VkLayer_chroma_hud.json` 注入 `enable_environment=ARMADA_CHROMA_HUD=1`，连同 7 个插件文件打成确定性 `payload.zip` 并写 `lock.json`）与 `decky/`（`plugin.json` 无 root flags、`armada.launch.wrapper=launch`、`src/index.tsx`、`py_modules/armada_prism.py`、`py_modules/armada_ffx.py`、`main.py`、`rollup.config.js`）。插件配置落在 `~/.config/armada/prism.json`（0600、原子替换、profile 恰含 `enabled/target/model/sharpness/gpuOnly` 五键、`target` 与 `model` 白名单），launcher 通过 `armada_prism.py` 输出的四个定界 token 取设置，**不 eval JSON**。
+- 安装链：`install-pinned-armada.py` 去掉整段 `PRISM_PREFIXES` 前缀授权，改为精确 `PRISM_FILES` 白名单 + `usr/share/decky-plugins/armada-prism` 目录，并要求 prism bundle 的 `replaceDirectories` 恰为该目录、其他 bundle 不得写这些目的地；`ArmadaOS.Dockerfile` 只 `COPY lock.json payload.zip`（不带源码与 `node_modules`），在 `ENABLE_mesa_ARG`/`anland-wayland`/`CHROMAVK_ARG` 三重门内装包并断言插件 `dist/index.js`、`launch` 可执行、`import main`、三份权重非空、`chroma_hud.py --help`、两个 `.so` 可 `CDLL` 加载。
+- 行为：`armada-prism.sh` 仅在存在 Decky profile 时按档位设置 `CHROMAPRISM`/`CHROMAPRISM_SHARP`/`PRISM_SR_MODEL`/`PRISM_NN_SR`，`gpuOnly` 时固定 `PRISM_NPU=0`，显式环境变量始终优先，无配置时保持原来的 `inplace` 与 `PRISM_NN_SR=0`；并导出 `ARMADA_CHROMA_HUD=1`，使 HUD 层只对经此启动的游戏加载（`DISABLE_CHROMA_HUD=1` 仍可关）。FFX 桥安装由插件在用户态按 AppID 定位游戏目录完成（`appmanifest_*.acf` + `libraryfolders.vdf`），只替换 `amd_fidelityfx_framegeneration_dx12.dll`（SHA256 钉死 `b0739bf0…`），保留 `.orig` 备份，拒绝软链、多份 DLL 与已有备份冲突。
+- 实测（容器内）：`npm run build` 三步链（`tsc --noEmit` + rollup + `pack.py`）rc=0，21 文件、`archiveSha256=5ee91f8c439c…`；隔离 root 连续装三次幂等；`armada-plugin-seed.py` 播种后 `launch` 仍为 0755；edge GPU 探针在指定 `freedreno_icd` 后 `off/k1/400k/1m` 四档 rc=0——设备 `ChromaVK Adreno (TM) 750`、`VK_LAYER_CHROMA_hud` 层正确插入、k1/400k 加载 PRSN v5（15 层）、1m 加载 PRSN v4（16 层 2.25 MB）、检测到 `/run/anland-prism/prismd.sock`。测试：新增 `tests/test_armada_prism_decky.py`（4 项：哈希与禁写路径、真实 runtime 分发器的 wrapper 链、RPC 校验与 0600、FFX 桥全状态机），`test_armada_mesa_chromavk.py` 的 4 项断言按新 bundle 更新；全套 `python3 -m unittest discover -s tests` **149 项 OK（skipped=16）**。
+- 活动容器部署（2026-12-27 14:56，用户确认后执行）：`sudo python3 install-pinned-armada.py --bundle scripts/armada/pinned-inputs/prism` 装入 21 文件（`/usr/share/chromaos/prism/` 三权重、`prism-ffx/` 桥与源码、`chromaos-hud/` + `/usr/lib64/chromaos-hud/libVkLayer_chroma_hud.so`、`/usr/bin/chroma-hud`、`/usr/bin/chromaos-prism-ffx`、改写后的 `VkLayer_chroma_hud.json`、`/usr/share/decky-plugins/armada-prism/`），`install -m0755` 更新 `/usr/bin/armada-prism`（sha256 `221d6ba0…`），`dnf install python3-pyqt6-base` 补 HUD 的 QtWidgets（3 包 17 MiB；完整 `python3-pyqt6` 仍不装），再用 `armada-plugin-seed.py` 播种到 `/home/Gold/homebrew/plugins/armada-prism`（与镜像目录逐字节一致，属主 Gold）。Decky Loader（PID 407）自行检测到新插件，日志 `[loader][INFO]: Loaded Armada PRISM (v0.1.0)`，无需重启 `plugin_loader.service`。未改动 live 的 `armada-game-launch`（519 行，已打 box64 端口的版本）与 `armada-control`/`armada-decky-sync`（0.4.3，44 文件），因为仓库固定 runtime bundle 是 397 行未打 box64 补丁的版本，直接覆盖会退回 FEX。
+- 部署后实测：以 Gold + `DECKY_USER_HOME=/home/Gold` 直接调用 `Plugin().get_state()` → `profiles={}`、`targets` 7 档、`models=['k1','400k','1m']`、`socket=True`、`ffx=True`、`games` 8 条、`auto=False`（live 无 `armada_launch_plugins.py`，界面会显示“旧版启动项：armada-prism %command%”）；`save_profile` 往返成功、文件 0600、非法 profile 4 类全被拒；保存后 `/usr/bin/armada-prism` 按 profile 输出 `CHROMAPRISM=1080p / CHROMAPRISM_SHARP=0.60 / PRISM_NN_SR=1 / PRISM_SR_MODEL=…400k…`，显式环境变量仍优先，disabled profile 时 0 个 PRISM 变量。
+- 仍未验证：镜像整体重建（BuildKit 需 GitHub Actions）；真实游戏端到端（超分观感、HUD 采集器数值、DX12 插帧是否真的出帧）；Decky 前端面板实际点击（只验证了后端 RPC 与加载日志）。**已知未打通**：live 容器缺 `armada_launch_plugins.py` 与新版 `armada-game-launch`，Decky 自动 wrapper 链不生效；且在 live Container 里直接覆写那两者会把 box64 端口退回 FEX，需连同 `port-fex-to-box64.py` 一起重放，未执行。StS2 现有启动项仍硬编码 `PRISM_NN_SR=0 CHROMAPRISM_SHARP=0`，会覆盖插件 profile，要测插件需先删掉这两个显式变量。本轮改动未 `commit`/`push`。
+## 2026-12-27（续）：Decky 面板重挂载修复与防休眠看门狗移除
+
+- 用户反馈三项：① 面板里「配置范围」选什么都会弹回全局；② 打开「启用 PRISM」后再改分辨率等选项，开关自己关掉；③ `armada-anland-wake` 会时不时重启 gamescope 会话、杀掉 Steam 让人重新等连接，要求删除。
+- UI 根因（读 `@decky/ui` 的 `Dropdown.d.ts` 与本机 `armada-control` 的同款用法取证）：Decky 每次打开 QAM 都会重新挂载插件组件，组件内的 `useState`（`scope`/`draft`）被清零，随后 `load()` 拿到的默认 key 又是 `'global'`，所以刚选的游戏范围会被打回全局、刚打开的开关会退回上一版草稿里的 `enabled=false`。同时 `DropdownItem.onChange` 在部分版本传裸值而非选项对象，`item.data` 取到 `undefined` 时旧代码静默失败，表现同样是“选什么都回到全局”。
+- 前端改法（`scripts/armada/pinned-inputs/prism/decky/src/index.tsx`）：把 `scope`、`chosen`、`cache`、`sharpTimer` 提到模块级，组件重挂载后沿用上次范围；取消草稿模式，所有控件“改动即保存”（`save()`/`slide()` 取代“保存修改/放弃修改”按钮），面板重开读到的就是后端真实值；`pick()` 同时兼容选项对象与裸值，并用 `v in values` 校验防止 `undefined` 静默跳回全局；锐度滑条先本地显示、停手 300ms 再落盘，避免拖动连发；`merged()` 基于 `current()`（读模块 `cache` 里最新的已保存 profile）合并字段，消除连续快速点击时用旧 profile 回写导致 `enabled` 被覆盖的竞态；运行中的游戏只作为默认范围，用户手动选过后（`chosen=true`）不再被 `load()` 改写。
+- 构建与部署：`npm run build`（`tsc --noEmit` + rollup + `pack.py`）三次迭代，`archiveSha256` 由 `5ee91f8c439c…` → `f7272e83…` → `4fd553a57b44f2da4e2de6757a45e7b247de8901e5216f346d8c85a7060931ec`（21 文件不变）；`dist/index.js` 11777 字节、sha256 `650ca7f191ccd966b60155a4a1b8a7dafa5bf17949b598ad19e88f1b48c88ad6`，仓库 `decky/`、镜像 `/usr/share/decky-plugins/armada-prism/`、播种目录 `/home/Gold/homebrew/plugins/armada-prism/` 三处一致。Decky Loader 拒绝热重载（`already loaded`），遂 `systemctl --user restart plugin_loader.service`；所有插件重新加载，Steam 主进程存活，只有 CEF 重新注入。
+- 看门狗取证：journal 显示 `armada-anland-wake` 在 14:42、15:16、15:19 三次执行 `systemctl --user restart gamescope-session-plus@steam.service`，与“时不时杀掉 Steam”完全吻合。其机制为每轮用 `GAMESCOPECTL` 探测会话、统计 journal 里 `Anland: session reconnected` 的计数，命中后等 12 秒宽限、再过 180 秒冷却就重启用户级 `gamescope-session-plus@steam.service`。
+- 看门狗移除（双线）：仓库侧删掉 `ArmadaOS.Dockerfile` 的整块（`COPY` 脚本 + heredoc 写 unit + `RUN` enable，换成解释性注释）、删除 `scripts/armada/anland/armada-anland-wake.py` 与 `tests/test_armada_anland_wake.py`（13 项）；活动容器侧 `systemctl --user disable --now`、`sudo rm` 三处文件、`daemon-reload`，复查 unit `not-found`、进程消失、当前会话仍 `active`。**行为变更**：画面若真的冻结需人工重启会话，不再自动干预。
+- 回归测试：`tests/test_armada_prism_decky.py` 新增 `test_panel_state_survives_remount`，断言源码与产物都含模块级 `let scope = 'global';`/`let chosen = false;`/`let cache`，`pick` 兼容对象与裸值且有 `v in values` 守卫，滑条含 `setTimeout`/`clearTimeout`，源码无“保存修改/放弃修改/draft”，产物（JSX 中文在 bundle 里以 `\uXXXX` 转义）含“配置范围”“启用 PRISM”且不含“保存修改”，另有 `save({` 4 处、`'save_profile'` 3 处、`已保存 · 下次启动游戏生效` 与 `sharp ?? base.sharpness`。
+- 测试与状态：定向 5 项 OK；全套 `python3 -m unittest discover -s tests` **137 项 OK（skipped=16）**（较上一轮 149 减少的 13 项正好是删除的 wake 测试文件）。
+- 仍未验证：新 UI 需用户在真机 QAM 里实际点一遍；live 容器依旧缺 `usr/lib/armada/armada_launch_plugins.py`（`armada-game-launch` 是已打 box64 端口的 519 行版本），`get_state().auto` 仍为 `False`，插件的自动 wrapper 链未打通，游戏侧仍需手动 `armada-prism %command%`。本轮改动未 `commit`/`push`。
+
+## 2027-01-01：看门狗删除复核与上游更新盘点（未升级）
+
+- 用户确认上一轮 PRISM 面板基本正常，要求从仓库删除自动唤醒看门狗，并检查组件与构建仓库父上游的更新。本轮通过已有 `Gold@ArmadaOS` 终端会话执行，只查询公开提交、release、RPM 元数据和 GHCR 镜像标签；未合并、升级、安装软件，也未重启 Steam、gamescope 或 Decky。
+- 删除复核：`scripts/armada/anland/armada-anland-wake.py`、`tests/test_armada_anland_wake.py` 在工作副本中均为删除状态；Dockerfile 已无对应 COPY/unit/enable 接线；排除历史文档后 `git grep 'anland[-_]wake'` 无匹配。容器中脚本、unit 与 wants 链接均不存在，unit 为 `LoadState=not-found / ActiveState=inactive`，`gamescope-session-plus@steam.service` 为 `active`。这是工作副本删除，尚未 commit/push，不能据此声称远端已经删除。
+- 查询时间：2027-01-01 17:40–17:51（UTC+8）。证据保存在 `~/.cache/chromaos-repo/up-review-20270101-*.json`，单请求限制 10 秒；compare 使用分页避开大段补丁响应，没有继续执行上次卡住的整仓 grep/按需补拉对象。
+
+| 组件 | 本地构建输入 / 当前状态 | 查询到的上游 | 结论 |
+| --- | --- | --- | --- |
+| 本仓库 origin `sjszero/Droidspaces-rootfs-KDE-builder` | HEAD `17e80fd` | main `17e80fd` | 已提交历史一致；本地 `origin/main` 引用陈旧造成的“领先 2”不是实时远端差异，未提交改动另算。 |
+| 父仓库 `Goldzxcbug/Droidspaces-rootfs-Desktop-builder` | 共同祖先 `0bdbe2f` | main `489c498`，父上游独有 22、本地独有 53 个提交 | 已分叉，不能直接覆盖或快进。父上游重点为 Zygone 多桌面、流式发布避免 CI 磁盘耗尽、Fedora/Qt/Fcitx5 修复、Mission Center 与可选 Chrome。应按需移植并保留本地 ArmadaOS 适配。 |
+| ArmadaOS-Freedom 源码/runtime | pin `b7eb1e81` | `757ff7ae`，新增 75 个提交 | 对 runtime ZIP 的 19 个文件按 Git blob 逐项比较：18 个一致，仅 `usr/libexec/armada/armada-control` 改变；新增可用桌面模式/Denial 选择接口，不能只因整个仓库提交多就覆盖所有 runtime。 |
+| ArmadaOS 基础 bootc 镜像 | 运行容器 `20261217.93a6a0d` | testing 为 `20261231.c33621b`，arm64；digest `sha256:1e1e03e2865385bd40fec82491b33a0446cab1eecd7e1e3f71be7dac12543477` | 已发布镜像不等于最新源码 HEAD；重新构建会拉取更新的基础系统，但容器不会因此自动升级。 |
+| Freedom Control | pin `889fb2fe` | `d8d03ed7`，新增 2 个提交 | Denial 桌面选择与可用模式查询；变动为两份后端模块及测试。若同步，应与 runtime 对应接口、容器会话补丁和 box64 适配一起回放。 |
+| Mesa-ChromaOS | pin `add82fda` | `40ab643b`，新增 59 个提交；VERSION 为 `27.0.0-devel` | 最新合入 Qualcomm KGSL 后端、Adreno Vulkan 的抢占/GPL OOM 修复及 IR-next 优化。与本地四份 KGSL 补丁可能重叠，必须先核对，不能直接加新 pin 后重套旧补丁。工作副本已有的四份补丁修改本轮未改写。 |
+| PRISM 系统资产 | 1.1.0 | `chromaos-prism` 2.1.0 | 新包描述包含 K2 Temporal/PRSN v8、PRISM-FG K2/PRFG v1 与 2x/3x/4x MFG；同时包含原生 Hexagon V79 daemon/hangcheck。升级须先审核模型格式、驱动/Android helper 协议与精确白名单，不能把整包原生服务直接装入容器。 |
+| PRISM FFX 桥 | 1.0.0 | 1.1.0 | DX12 shim 有新版；插件按固定 DLL 哈希管理安装/恢复，需连同桥文件与校验更新、验证。 |
+| Chroma HUD | 1.1.0-2 | 1.1.1-1 | 有更新；保持容器的显式 opt-in Vulkan layer 与 Qt 依赖裁剪。 |
+| box64 | pin `76a690cf` | `585183f5`，新增 213 个提交；源码已升至 v0.4.6 | 值得独立验证，不能把未编译的新提交等同于当前游戏已可用。 |
+| FEX | pin `95d69be5` | `77eb11df`，新增 194 个提交 | 有更新；与 box64 分开验证，不改变既有工具选择。 |
+| MangoHud | pin `199227b1` | `1ced54f8`，新增 117 个提交 | 包含 classic mangoapp 隐藏/空闲时排空 X11 事件等改动；需保留并重测本地 KGSL 温度、EAS 功耗与版本显示补丁。 |
+| OGC gamescope | 3.16.31-ogc1 / `afd6eac6` | 3.17.2-ogc1 / `f981a8ce` | 历史已分叉，不是单纯快进。Freedom 当前 gamescope 补丁为 44 份，而本仓库和 Anland ArmadaOS_v5 脚本仍断言 40 份；需联合重基 gamescope/Anland/Armada/Terra，不能分别改成 HEAD。 |
+| Terra 配方 | pin `23ec8c9a` | 全仓 HEAD `dc56cc95`；Freedom 指定配方 pin 为 `96445611` | 全仓更新数包含大量无关包，不应据此追全仓 HEAD；gamescope 配方应跟随所选 Freedom 补丁系列。 |
+| Anland legacy | 本地测试源码 `f2b066f8`；Dockerfile 跟随 legacy 分支 | `37638a30`；相对本地有 5 个上游独有提交，本地有 1 个独有提交 | 新增 Niri 断连轮询退避、KWin 异步剪贴板、旧 KWin 残帧/重试修复；保留本地 gamescope 端口。上游 ArmadaOS_v5 build.sh 本轮直接读取确认仍为 40-patch / 3.16.31 基线。 |
+| Anland KDE 预编译包 | 滚动 release 输入 | Fedora 44 的 KWin 6.8.4 资产于 2027-01-01 更新，源码 `37638a30` | 版本号相同不代表资产内容相同；本轮仅查 release 元数据，没有安装、重启 KWin。 |
+| Droidspaces TUI | 跟随 `Gold-bug-tui` 滚动 release | source `9b538a8c`，TUI 1.9；资产于 2026-12-27 更新 | 以资产更新时间和 manifest 为准，不用 release 最初的 2026-09-02 发布时间判断新旧。包含统一 Zygone/Anland 更新入口。 |
+| Decky Loader | journal 确认 live 为 v3.3.1-pre1 | stable v4.0.0；已知 preview v4.0.1-pre1 | v4 支持新 Steam UI/Frame；升级须另测各插件前端与容器更新通道。本轮未替换 Loader。 |
+| Armada Compat ds | 固定 v0.0.1 / `679fc0ba` | v0.0.2 / `f81a42bb` | 旧的已知更新，不是本轮新出现；功能职责变化，维持现有保留 v0.0.1 的决策，未自动升级。 |
+
+- 建议顺序：先挑选父上游通用构建/发布修复；显示栈版本不一起盲升。图形侧优先单独审核 Mesa/KGSL 与 PRISM 新格式的交集，再处理 box64；gamescope 的联合重基独立成轮。Control/runtime 的 Denial 选择对当前 Plasma/Steam 会话非紧急，Compat 继续保留现状。
+- 验证：本轮实际重跑 `python3 -m unittest discover -s tests`，**Ran 137 tests in 12.384s，OK (skipped=16)，rc=0**；初次 `git diff --check` rc=0。检查到原有 PRISM 与四份 Mesa 补丁的未提交改动均保留，没有用上游覆盖工作副本。
+- 仍未验证：未构建/部署任何新上游版本，未验证其完整镜像构建、补丁可应用性、图形与游戏兼容性；未更新 Android consumer/helper。此处的“有更新”是源码/发布元数据事实，不是升级通过或性能改善结论。本轮未 commit/push。
+
+## 2027-01-01：选择性移植父上游构建修复，保留当前 Mesa/KGSL
+
+- 用户授权：在上游盘点基础上挑选更新，并核对新增 KGSL 是否与本地补丁重复；不等于整树合并、升级图形会话或自行 commit/push。
+- 改动前保护：保存 binary diff、暂存区 diff、25 个现有修改/未跟踪文件的 tar 和逐文件 SHA-256，位于 `~/.cache/armada-update-20270101/before*`。已逐个从 tar 重新读取并核对哈希。本轮开始前的 PRISM、看门狗删除和 Mesa 补丁均保留。
+
+### KGSL 核对结论
+
+- 上游 `Project-ChromaOS/Mesa-Chromaos` 的 `2de936dd38cf70c2c96c11e541de13e67b87ec54`，作者 Xramyun，是 **ADVK** 的 `/dev/kgsl-3d0` 后端：15 个文件，核心为 `src/freedreno/advk/advk_knl_kgsl.cc` 以及 ADVK 图形管线/预抢占优化。
+- 本地四份 sjszero 补丁覆盖 34 个不同文件：Freedreno DRM/Gallium、EGL/loader/Zink 和 `src/freedreno/vulkan/tu_knl_kgsl.cc` 的容器/KMS master fd 适配。与上述上游提交只有顶层 `meson.build` 一个路径交集，不能作为“已合入本地四补丁”处理。
+- 当前构建仍是 `-Dvulkan-drivers=freedreno,swrast`，没有启用 `advk`。因此不引入 ADVK/IR-next 更新、不删除本地 KGSL 补丁，Mesa pin 仍为 `add82fda88f328adf9a7e37efa224f2d49978b39`。另一个上游 Bionic 兼容提交主要面向新代码/Android libc，本轮也未混入 Fedora 容器基线。
+- 四份 patch 内容与仓库 HEAD **逐字节一致**；本轮开始时的 `M` 仅为已有的 `100644 -> 100755` 权限差异，本轮不擅自还原。取证在 `~/.cache/armada-update-20270101/kgsl-comparison.json`。
+
+### 已移植到仓库
+
+1. **Fedora Fcitx5 / Qt6 保护**，选择性移植父上游 `86812aba2f79609d74ca02c44906ce2222f1b9c6` 的安装策略及其前置可选包逻辑，修改 `scripts/install-fcitx5.sh`：
+   - Anland Wayland 下先安装基础输入法，再单独尝试 Qt6 前端和配置工具。
+   - 用 `rpm -q` 得到已安装 `qt6-qtbase` 的精确 NEVRA，与 `--best --skip-broken` 一起交给 DNF，避免为了输入法前端降级现有 Qt6。
+   - 可选包未安装时逐项警告；基础安装失败、仓库错误仍返回非零，不吞真实错误。
+   - X11 仍严格要求 Qt6 前端；Debian/Ubuntu/Arch 的包集和全部已有会话配置逻辑不变。不顺带引入本仓库尚未适配的 Zygone 后端/模板。
+2. **GitHub RootFS 逐镜像上传**，采用父上游 `eed4c298231ddd42a53a546a6f9a9f892c1e3f47` 的分批释放磁盘思路，按本分支合同重写接线：
+   - 新增 `scripts/stream-rootfs-release.py`，在 `.github/workflows/build-rootfs-all-wayland.yml` 的 GitHub release job 接入，并显式授予 `actions: read`。
+   - 开始前分页读取本次 run 的 artifact，严格核对矩阵，拒绝缺失、重复、过期和意外 RootFS。
+   - 一次只下载一份镜像，复用本地 `split-release-assets.sh` 的 ZIP64 分卷及 `generate-rootfs-manifests.sh` 的大小/哈希校验；上传成功后清理本地负载，再处理下一份。磁盘需求随单个镜像及其分卷/传输临时文件变化，不再累计整套中英文镜像。
+   - 全部成功后才生成/上传最终三份订阅索引；通过小型资产账本保留远端新资产，不能再从已清理的本地压缩包重建白名单。已有滚动 tag 的移动也延至最终成功阶段。
+   - `verify_only` 仍实际下载、分卷和校验，但不创建 Release、不上传、不更新 tag、不删除远端资产。
+   - **没有直接套父上游整份 workflow**：保留本地大文件 `.zip.001/.parts/.sha256/.size` 协议，未引入四组 Zygone 构建，也没有执行其删除 runner 预装工具目录的清理命令。
+   - **CNB 上传路径本轮保持原样**。其本地分卷与全量 SHA 校验合同不同，父上游的裸 tar 批次代码不能直接替换；不能把本轮 GitHub 磁盘改进称作 CNB 也已修复。
+
+### 验证与容器状态
+
+- 新增 `tests/test_fcitx_install.py` 8 项、`tests/test_rootfs_stream_release.py` 13 项，定向 **21 项全部通过**。DNF/RPM/GitHub 传输使用隔离替身；ZIP 创建、7-Zip 校验/解包、索引生成和 SHA-256 比对运行真实工具。
+- 覆盖包锁定、可选包缺失警告、基础/仓库失败传播、原 X11/Debian/Arch 分支，以及分页、逐镜像清理、verify-only、分卷还原、缺失/过期/重复 artifact、意外文件/符号链接、上传失败和分卷失败不发布索引。
+- 最终全套 `python3 -m unittest discover -s tests -v`：**158 项，16.758 秒，OK（skipped=16）**；16 项需要真实 root 所有权的既有测试仍按原条件跳过。日志 `~/.cache/armada-update-20270101/final-tests.log`；YAML 解析、release job 的 Bash 语法/ShellCheck error 检查、Fcitx5 sh 语法/ShellCheck 及 Python AST 均通过（14 项 shell 检查无失败）。
+- 首次全套运行曾因 `TMPDIR` 放在 `.cache` 下而有 15 项状态导出用例失败：导出器本来就排除 `**/.cache/**`。仅把测试临时目录改为 `~/.local/state/armada-update-tests-20270101/` 后原用例全部通过，没有为测试改动导出逻辑；首跑失败日志也保留在 `all-tests.log`。
+- 容器侧没有安装或升级运行时组件：当前 `qt6-qtbase-6.11.3-1.fc44.aarch64`，没有预装 Fcitx5，本轮不为构建安装器测试额外安装输入法。gamescope user unit 实查 `active`、MainPID `676`、NRestarts `0`，启动时间 `2027-01-01 17:37:42 CST`；未重启 Steam/gamescope/Decky。看门狗仍应为 not-found/inactive，收尾复核记录在本轮缓存。
+
+### 仍未验证 / 明确保留
+
+- 这是仓库构建/发布修复，**没有重建 RootFS 镜像、没有运行服务器 Podman 编译、没有触发 GitHub workflow 或实际上传 Release/CNB，也没有在真实 Fedora 仓库执行 Fcitx5 安装事务**。隔离替身验证不等同于线上 DNF 求解或 CI 发布实测。
+- Mesa、PRISM 资产、box64、FEX、MangoHud、Control/runtime、gamescope/Anland 的版本均未滚动升级；没有新的游戏性能、画质、HUD、插帧或 NPU 端到端结论。
+- 本轮不 commit/push；原有未提交修改继续保留。GitHub 发布实际磁盘峰值与网络行为、CNB 的独立流式改造仍待专门验证。
+
+## 2027-01-02 — Gamescope 3.17.0 与 ADVK KGSL 的双线固化
+
+### 范围与版本纠正
+- 前一节“未启用 ADVK”的结论仅描述当时状态。本轮新增独立的 ADVK Vulkan 构建，不移除旧 ChromaVK/Gallium/EGL 及其四份容器补丁；旧 Mesa pin 继续承担这些组件。
+- gamescope 固定到 OGC `4246b87f49d6116d5f863131dcc401fc52840644`（`3.17.0-ogc1`），Freedom 固定到 `757ff7ae84022c518ca208b2d5800642129a0692`（44 份原生补丁），Terra 固定到 `96445611095dc1ac9aadf5eb520eb0bcbf7fec5c`。
+- Anland 构建使用固定基线 `37638a307b64c85ae3d6e53b182e160efb570e3e` 加仓库内 `gamescope-port` bundle；应用器先核对补丁及四个文件的前后哈希，拒绝错误版本、混合状态和未知修改，不再跟随浮动分支。
+
+### 仓库修复
+- 重放 Terra/Freedom 后再应用 Anland 移植，统一原生触控策略、按 DOWN 锁存模式/坐标变换及手势释放宽限，断连或清理时取消手势；移除临时 X11 round-trip 及输入诊断。
+- 保留固定 wlroots 0.20.2 submodule；已被 reshade 包含的 Terra cstdint 补丁改为精确内容断言，原生补丁要求 fuzz=0。优化构建的 Vulkan pNext 链测试在原生 Freedom 对照中同样失败，`-fno-strict-aliasing` 对照通过后将选项固化进配方。
+- ADVK 固定 `Project-ChromaOS/Mesa-Chromaos` 的 `8f1acdc23e1966f646c709c099e3dbe8a2620e06`，只构建 ADVK/KGSL Vulkan；Rust wraps 固定归档并校验哈希，禁用在线 fallback。新增隔离安装器、私有 ICD 与 `armada-vulkan` 进程级选择器。
+- 新镜像在 Mesa、Anland Wayland、ChromaVK 和 ADVK 开关同时启用时选择 ADVK 为默认 Vulkan ICD；PRISM 保留依赖 `VK_CHROMA_prism` 的旧 ChromaVK 回退，不覆盖用户独立指定的游戏 ICD。
+
+### 容器实测与证据
+- 独立 gamescope 验证树完成 45 份原生补丁重放（Terra 1 + Freedom 44，fuzz=0）、完整 Meson 编译及 86/86 测试；触控桥接另有 8 项生产状态类/桥接函数测试，seat/backend 为桩，不是实际触屏验收。
+- ADVK 完成原生编译，vulkaninfo 枚举到 `ADVK FD750`；真实 GPU 提交填充 4096 字节，等待 fence 后读回核对 1024 个 `0x13579bdf` 成功。未启用 Mesa 自身测试套件。
+- 容器仅并存安装 `/usr/lib64/libvulkan_advk.so`、两个私有 ICD 和 `/usr/local/bin/armada-vulkan`，没有选择默认 ICD；原 freedreno manifest 哈希前后相同。可用 `armada-vulkan advk <命令>` 或 `armada-vulkan chromavk <命令>` 显式选择。
+- 编译、重放及对照日志保存在 `~/.cache/armada-remaining-20270101/`。提交前重新运行 builder 回归，测试计数 174，`OK (skipped=16)`；16 项跳过不计为实际通过的测试。
+- 本轮容器实测时游戏会话保持 MainPID `676`、NRestarts `0`，没有用新 gamescope、box64 或 MangoHud 覆盖当前程序，也没有主动重启 consumer、合成器或 PipeWire。
+
+### 仍未验证
+- 未执行正式 gamescope RPM 构建/安装、完整 RootFS 镜像重建或新图形会话验收；真实触控、HDR、resize/reconnect、PRISM 兼容分支及游戏效果仍须独立验证。仓库内 PRISM wrapper 的新选择逻辑尚未部署到当前运行容器。
+- box64 候选源码编译及 62 项 CTest 通过，MangoHud 候选源码编译通过但关闭测试；两者的正式 pin/配方尚未切换。FEX Android 补丁重基及 Control/runtime bundle 更新未完成，不能把本次提交视为所有组件升级完成。

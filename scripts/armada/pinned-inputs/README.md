@@ -37,15 +37,25 @@ py_modules/freedom_touch/game_rumble.py; package-lock.json is unchanged.
 | runtime | 19 | Freedom system_files at the commit recorded in runtime/lock.json |
 | control | 46 | Control v2 at the commit recorded in control/lock.json |
 | compat | 30 | Compat ds v0.0.1 release at the commit recorded in compat/lock.json |
-| prism | 1 | PRISM K1 Flash FP16 weights (Hugging Face mycode002/prism-k1-flash) at the digest in prism/lock.json |
+| prism | 21 | Three PRSN models, the FFX bridge and the Chroma HUD from checksum-pinned RPMs, plus the Armada PRISM Decky plugin built from this repository (prism/lock.json) |
 
-prism is a single binary weight file installed at
-usr/share/chromaos/prism/prism_dlss5_multi_400k_fp16.bin, which is the first path
-the Mesa-Chromaos PRISM loader probes. The bundle keeps the original upstream
-file name and SHA-256 in its provenance block. The weights are only useful when
-the ChromaVK driver is present, so the Dockerfile installs them under the same
-ENABLE_mesa_ARG/CHROMAVK_ARG gate as the driver build. The launcher keeps neural
-super-resolution off by default; the model is there for the opt-in.
+prism is an offline bundle: 14 system assets extracted from three RPMs of
+https://repo.code002.xyz/rpm/45/aarch64/ (chromaos-prism 1.1.0, chromaos-prism-ffx
+1.0.0, chromaos-hud 1.1.0-2) plus the 7 files of the Decky plugin under
+usr/share/decky-plugins/armada-prism/. The three PRSN models live in
+usr/share/chromaos/prism/ so the launcher can pick one per game; the FFX bridge
+ships the DX12 frame-generation DLL and its sources under
+usr/share/chromaos/prism-ffx/; the Chroma HUD ships the Vulkan layer, its Python
+UI and its desktop entry. Nothing else from those packages is taken: there is no
+V79 prismd daemon, no sudoers rule and no DDR helper, so the bundle stays usable
+in a container where the upstream service does not exist. The payload ZIP is
+built by prism/pack.py, which refuses to run unless every RPM matches its pinned
+SHA256, and the plugin's TypeScript sources are pinned in the same provenance
+block. The Dockerfile installs the bundle under the same
+ENABLE_mesa_ARG/anland-wayland/CHROMAVK_ARG gate as the driver build, and the
+HUD layer JSON is rewritten to require ARMADA_CHROMA_HUD=1 so the collector only
+loads for games started through armada-prism. The launcher keeps neural
+super-resolution off by default; the models are there for the opt-in.
 
 Each lock.json records the source revision, build/provenance information, payload
 ZIP SHA256, every installed path, file SHA256 and mode. Compat additionally records

@@ -1,0 +1,11 @@
+{
+  "name": "Armada PRISM",
+  "author": "ArmadaOS",
+  "api_version": 1,
+  "flags": [],
+  "armada": { "launch": { "wrapper": "launch" } },
+  "publish": {
+    "tags": ["graphics", "prism"],
+    "description": "ChromaVK 超分、光流及 DX12 FFX 插帧桥管理。"
+  }
+}

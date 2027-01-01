@@ -41,6 +41,7 @@ ARG ENABLE_mesa_ARG
 # ChromaVK/PRISM replaces the Mesa userspace from source on top of install-mesa.
 # Only the Mesa + Anland Wayland combination has a KGSL driver to build against.
 ARG CHROMAVK_ARG=true
+ARG ADVK_ARG=true
 ARG ENABLE_kfgj_ARG
 ARG ENABLE_zip_ARG
 ARG ENABLE_docker_ARG
@@ -1420,28 +1421,10 @@ EOF_KWALLET
 # producer environment and a session bus. The substitution is exact-match and
 # fails the build if upstream changes the line, which is preferable to shipping
 # a session that silently starts without the Anland backend.
-# Wake the Anland game session when the Android consumer re-attaches but the
-# compositor stays frozen (Is Paused with Total Presents Completed stuck).
-COPY scripts/armada/anland/armada-anland-wake.py /usr/local/bin/armada-anland-wake
-COPY <<'EOF_ANLANDWAKE' /etc/systemd/user/armada-anland-wake.service
-[Unit]
-Description=Wake the Anland game session after the consumer re-attaches
-PartOf=gamescope-session-plus@steam.service
-After=gamescope-session-plus@steam.service
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/armada-anland-wake
-Restart=on-failure
-RestartSec=5
-[Install]
-WantedBy=default.target
-EOF_ANLANDWAKE
-RUN chmod 0755 /usr/local/bin/armada-anland-wake && \
-    python3 -m py_compile /usr/local/bin/armada-anland-wake && \
-    rm -rf /usr/local/bin/__pycache__ && \
-    install -d -m 0755 /etc/systemd/user/default.target.wants && \
-    ln -sf ../armada-anland-wake.service \
-        /etc/systemd/user/default.target.wants/armada-anland-wake.service
+# The Anland wake watchdog was removed: restarting the session whenever the
+# consumer re-attached with frozen presents killed Steam and forced a reconnect
+# several times an hour. A frozen presentation now recovers on its own or with a
+# manual session restart.
 COPY scripts/armada/anland/patch-armada-plasma-session.py /tmp/patch-armada-plasma-session.py
 RUN python3 /tmp/patch-armada-plasma-session.py \
         /usr/libexec/armada/armada-plasma-session && \
@@ -1991,26 +1974,17 @@ EOF_FEX
 # moves whenever upstream adds or drops a patch and anland derives the RPM spec
 # from that same file list, so armada must never be taken from HEAD.
 #
-# The upstream is armadaos-freedom, the renamed armada-os/armada. At be6fc783
-# its series carries 40 patches where armada d5c23cd carried 31, so both this
-# file's assertion and the literal anland hardcodes are driven by the actual
-# file list rather than by a number somebody has to remember to bump.
-
-# anland is taken from the fork that carries the HDR work. sjszero/anland's
-# legacy branch is stale at dfa23cd (pre-HDR, no anland_backend/hdr.hpp), and the
-# rebased gamescope patch below includes that header, so building from it would
-# fail at compile time. ~/anland tracks this fork's legacy as well.
+# Fixed Freedom series + Terra recipe + Anland revision and verified local overlay.
+# Local port files are bundled below; no unpublished commit is required.
 ARG ANLAND_REPOSITORY=https://github.com/SuperTurtleDev/anland.git
 ARG ANLAND_BRANCH=legacy
+ARG ANLAND_COMMIT=37638a307b64c85ae3d6e53b182e160efb570e3e
 ARG TERRA_REPOSITORY=https://github.com/terrapkg/packages.git
-ARG TERRA_COMMIT=23ec8c9aeaad28179925232fe7564f80da06d4ab
+ARG TERRA_COMMIT=96445611095dc1ac9aadf5eb520eb0bcbf7fec5c
 ARG GAMESCOPE_REPOSITORY=https://github.com/OpenGamingCollective/gamescope
-# armadaos-freedom's series is written against 3.16.31-ogc1: 39 of its 40
-# patches apply at fuzz 0 there, while only 1 of 40 does on 3.17.0-ogc1 (the tag
-# the older armada 31-patch series targets). Following the patch source means
-# following its base.
-ARG GAMESCOPE_TAG=3.16.31-ogc1
-ARG GAMESCOPE_COMMIT=afd6eac6e1b5045119831b63854bad68ec4fd92c
+# 44 native Freedom patches replay at fuzz 0 on this exact OGC base.
+ARG GAMESCOPE_TAG=3.17.0-ogc1
+ARG GAMESCOPE_COMMIT=4246b87f49d6116d5f863131dcc401fc52840644
 ARG ANLAND_JOBS=4
 
 # Armada pins used by the gamescope build below and by the anland-rebuild-gamescope
@@ -2018,7 +1992,7 @@ ARG ANLAND_JOBS=4
 # re-declares the same two values. Keep both ARMADA_COMMIT values and the
 # patch-count assertion below in sync with anland's build.sh.
 ARG ARMADA_REPOSITORY=https://github.com/ArmadaOS-Freedom/armadaos-freedom.git
-ARG ARMADA_COMMIT=be6fc7834012c54a1ae7b8ae8dfba39196064458
+ARG ARMADA_COMMIT=757ff7ae84022c518ca208b2d5800642129a0692
 
 # Drop privileges without opening a PAM session.
 # runuser opens one, and pam_limits then fails with
@@ -2027,6 +2001,7 @@ ARG ARMADA_COMMIT=be6fc7834012c54a1ae7b8ae8dfba39196064458
 # @pipewire rtprio/nice and @gamemode nice apply, and raising them needs
 # CAP_SYS_RESOURCE. No buildkit RUN has that capability, so build.sh could
 # never start there. as-user falls back to setpriv, which needs no session.
+COPY scripts/armada/anland/gamescope-port/ /usr/local/share/armada/gamescope-port/
 COPY scripts/armada/as-user.sh /usr/local/bin/as-user
 
 # 9a. Build and install gamescope with the Anland backend.
@@ -2062,7 +2037,7 @@ dnf -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
     "pkgconfig(libinput)" "pkgconfig(libpipewire-0.3)" "pkgconfig(libseat)" \
     "pkgconfig(libudev)" "pkgconfig(lcms2)" "pkgconfig(luajit)" "pkgconfig(sdl2)" \
     "pkgconfig(vulkan)" "pkgconfig(wayland-protocols)" "pkgconfig(wayland-scanner)" \
-    "pkgconfig(wayland-server)" "pkgconfig(wlroots-0.18)" "pkgconfig(x11)" \
+    "pkgconfig(wayland-server)" "pkgconfig(pixman-1)" "pkgconfig(x11)" \
     "pkgconfig(x11-xcb)" "pkgconfig(xcb)" "pkgconfig(xcb-errors)" "pkgconfig(xcb-icccm)" \
     "pkgconfig(xcb-renderutil)" "pkgconfig(xcomposite)" "pkgconfig(xdamage)" \
     "pkgconfig(xext)" "pkgconfig(xfixes)" "pkgconfig(xkbcommon)" "pkgconfig(xrender)" \
@@ -2101,10 +2076,9 @@ git clone --quiet --filter=blob:none --no-checkout \
     "$ARMADA_REPOSITORY" "$BUILD_ROOT/armada"
 git -C "$BUILD_ROOT/armada" checkout --quiet "$ARMADA_COMMIT"
 ARMADA_ROOT="$BUILD_ROOT/armada"
-# 40 at armadaos-freedom be6fc783, against 31 at the armada d5c23cd this image
-# used before; anland's own literal is retargeted right after its clone below.
+# 44 patches at fixed Freedom 757ff7ae; the bundled recipe asserts the same count.
 test "$(find "$ARMADA_ROOT/packages/gamescope/patches" \
-    -name '[0-9][0-9][0-9][0-9]-*.patch' | wc -l)" = 40
+    -name '[0-9][0-9][0-9][0-9]-*.patch' | wc -l)" = 44
 
 # Terra/OGC RPM recipe at the pinned commit (build.sh adapts it in place).
 git clone --quiet --filter=blob:none --no-checkout \
@@ -2147,12 +2121,10 @@ PC
 
 # anland tree (kept)
 rm -rf "$ANLAND"
-git clone --quiet --branch "$ANLAND_BRANCH" "$ANLAND_REPOSITORY" "$ANLAND"
-# anland carries the port itself (a local commit above origin/legacy): its build.sh already pins
-# gamescope afd6eac / 3.16.31-ogc1 and the 40 Armada patches, and its own
-# gamescope.patch is the rebased copy. Nothing is rewritten from here any more;
-# this only checks the pins against what this build is about to use, so a clone
-# that still lags fails with a pointed message instead of a patch reject later.
+git clone --quiet --no-checkout "$ANLAND_REPOSITORY" "$ANLAND"
+git -C "$ANLAND" checkout --quiet --detach "$ANLAND_COMMIT"
+python3 /usr/local/share/armada/gamescope-port/apply.py "$ANLAND"
+# The immutable base plus bundled overlay must agree with these native inputs.
 python3 - "$ANLAND/producers/gamescope/ArmadaOS_v5/build.sh" "$ARMADA_ROOT" "$GAMESCOPE_COMMIT" <<'PY_ARMADA'
 import pathlib, re, sys
 script = pathlib.Path(sys.argv[1])
@@ -2165,13 +2137,13 @@ if declared is None:
     sys.exit(f'no patch-count assert found in {script}')
 if int(declared.group(1)) != count:
     sys.exit('anland expects ' + declared.group(1) + ' Armada patches, the pinned tree carries '
-             + str(count) + ': push the ported anland before rebuilding')
+             + str(count) + ': verify the bundled gamescope-port overlay')
 pinned = re.search(r'rev-parse HEAD\) == ([0-9a-f]{40})', text)
 if pinned is None:
     sys.exit(f'no gamescope revision assert found in {script}')
 if pinned.group(1) != revision:
     sys.exit('anland pins gamescope ' + pinned.group(1) + ', this build uses ' + revision
-             + ': push the ported anland before rebuilding')
+             + ': verify the bundled gamescope-port overlay')
 print(f'anland recipe agrees with the pinned inputs: {count} patches, gamescope {revision}')
 PY_ARMADA
 
@@ -2290,10 +2262,10 @@ CACHE="$BUILD_ROOT/cache"
 # hit "ARMADA_ROOT: unbound variable" under set -u.
 ARMADA_ROOT="$BUILD_ROOT/armada"
 ARMADA_REPOSITORY=${ARMADA_REPOSITORY:-https://github.com/ArmadaOS-Freedom/armadaos-freedom.git}
-ARMADA_COMMIT=be6fc7834012c54a1ae7b8ae8dfba39196064458
-TERRA_COMMIT=23ec8c9aeaad28179925232fe7564f80da06d4ab
-GAMESCOPE_TAG=${GAMESCOPE_TAG:-3.16.31-ogc1}
-GAMESCOPE_COMMIT=${GAMESCOPE_COMMIT:-afd6eac6e1b5045119831b63854bad68ec4fd92c}
+ARMADA_COMMIT=757ff7ae84022c518ca208b2d5800642129a0692
+TERRA_COMMIT=96445611095dc1ac9aadf5eb520eb0bcbf7fec5c
+GAMESCOPE_TAG=${GAMESCOPE_TAG:-3.17.0-ogc1}
+GAMESCOPE_COMMIT=${GAMESCOPE_COMMIT:-4246b87f49d6116d5f863131dcc401fc52840644}
 JOBS=${JOBS:-$(nproc)}
 
 (( EUID == 0 )) || { echo 'anland-rebuild-gamescope: must run as root' >&2; exit 1; }
@@ -2323,7 +2295,7 @@ dnf -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
     "pkgconfig(libinput)" "pkgconfig(libpipewire-0.3)" "pkgconfig(libseat)" \
     "pkgconfig(libudev)" "pkgconfig(lcms2)" "pkgconfig(luajit)" "pkgconfig(sdl2)" \
     "pkgconfig(vulkan)" "pkgconfig(wayland-protocols)" "pkgconfig(wayland-scanner)" \
-    "pkgconfig(wayland-server)" "pkgconfig(wlroots-0.18)" "pkgconfig(x11)" \
+    "pkgconfig(wayland-server)" "pkgconfig(pixman-1)" "pkgconfig(x11)" \
     "pkgconfig(x11-xcb)" "pkgconfig(xcb)" "pkgconfig(xcb-errors)" "pkgconfig(xcb-icccm)" \
     "pkgconfig(xcb-renderutil)" "pkgconfig(xcomposite)" "pkgconfig(xdamage)" \
     "pkgconfig(xext)" "pkgconfig(xfixes)" "pkgconfig(xkbcommon)" "pkgconfig(xrender)" \
@@ -2335,13 +2307,8 @@ if [ "$(rpm --eval '%{evr}')" = '%{evr}' ]; then
     exit 1
 fi
 
-# Pick up newer backend changes before rebuilding, but never discard local work:
-# the ported gamescope commit lives in this tree until it is pushed upstream, and a
-# hard reset would silently drop it (and with it the gamescope base pin).
-git -C "$ANLAND" fetch --quiet origin
-git -C "$ANLAND" merge --quiet --ff-only "origin/${ANLAND_BRANCH:-legacy}" ||
-    echo "anland-rebuild-gamescope: origin/${ANLAND_BRANCH:-legacy} is not a fast-forward;" \
-         "keeping the local anland tree" >&2
+# Do not auto-merge a moving branch over a version-bound port or local edits.
+python3 /usr/local/share/armada/gamescope-port/apply.py "$ANLAND"
 
 git clone --quiet --depth 1 --branch "$GAMESCOPE_TAG" \
     https://github.com/OpenGamingCollective/gamescope "$CACHE/source"
@@ -2385,11 +2352,7 @@ URL: https://gitlab.freedesktop.org/xorg/xserver/
 Version: 24.1.14
 PC
 
-# anland carries the port itself (a local commit above origin/legacy): its build.sh already pins
-# gamescope afd6eac / 3.16.31-ogc1 and the 40 Armada patches, and its own
-# gamescope.patch is the rebased copy. Nothing is rewritten from here any more;
-# this only checks the pins against what this build is about to use, so a clone
-# that still lags fails with a pointed message instead of a patch reject later.
+# The immutable base plus bundled overlay must agree with these native inputs.
 python3 - "$ANLAND/producers/gamescope/ArmadaOS_v5/build.sh" "$ARMADA_ROOT" "$GAMESCOPE_COMMIT" <<'PY_ARMADA'
 import pathlib, re, sys
 script = pathlib.Path(sys.argv[1])
@@ -2402,13 +2365,13 @@ if declared is None:
     sys.exit(f'no patch-count assert found in {script}')
 if int(declared.group(1)) != count:
     sys.exit('anland expects ' + declared.group(1) + ' Armada patches, the pinned tree carries '
-             + str(count) + ': push the ported anland before rebuilding')
+             + str(count) + ': verify the bundled gamescope-port overlay')
 pinned = re.search(r'rev-parse HEAD\) == ([0-9a-f]{40})', text)
 if pinned is None:
     sys.exit(f'no gamescope revision assert found in {script}')
 if pinned.group(1) != revision:
     sys.exit('anland pins gamescope ' + pinned.group(1) + ', this build uses ' + revision
-             + ': push the ported anland before rebuilding')
+             + ': verify the bundled gamescope-port overlay')
 print(f'anland recipe agrees with the pinned inputs: {count} patches, gamescope {revision}')
 PY_ARMADA
 BUILD_USER=${BUILD_USER:-$(getent passwd 1000 | cut -d: -f1)}
@@ -2660,17 +2623,80 @@ for symbol in tu_knl_kgsl; do
 done
 EOF_RUN
 
-# PRISM K1 Flash weights. The driver probes this path first; the launcher keeps
-# neural super-resolution off unless the player opts in, but the weights have to
-# be in the image for the opt-in to work.
-COPY scripts/armada/pinned-inputs/prism /tmp/armada-pinned-prism/
-RUN if [ "$ENABLE_mesa_ARG" = "true" ] && [ "$DISPLAY_BACKEND" = "anland-wayland" ] \
-        && [ "$CHROMAVK_ARG" = "true" ]; then \
-        python3 /usr/libexec/armada/install-pinned-inputs --bundle /tmp/armada-pinned-prism && \
-        test -s /usr/share/chromaos/prism/prism_dlss5_multi_400k_fp16.bin; \
-    else \
-        echo "--> [跳过] 未启用 PRISM 权重安装"; \
-    fi && rm -rf /tmp/armada-pinned-prism
+# ADVK replaces Turnip KGSL for new Vulkan processes. The older Mesa build
+# above stays only for the container EGL/Gallium path and explicit PRISM fallback.
+# No EGL/GBM/GLX library is taken from this independent ADVK-only build.
+ARG ADVK_COMMIT=8f1acdc23e1966f646c709c099e3dbe8a2620e06
+COPY scripts/armada/anland/advk/ /usr/local/share/armada/advk/
+RUN <<'EOF_ADVK'
+set -eux
+if [ "$ENABLE_mesa_ARG" != "true" ] || [ "$DISPLAY_BACKEND" != "anland-wayland" ] || [ "$CHROMAVK_ARG" != "true" ] || [ "$ADVK_ARG" != "true" ]; then
+    echo '--> [skip] ADVK KGSL disabled for this build'
+    exit 0
+fi
+BUILD_ROOT=/var/tmp/mesa-advk-build
+SRC="$BUILD_ROOT/src"
+STAGE="$BUILD_ROOT/stage"
+install -d -m 0755 "$BUILD_ROOT" "$STAGE"
+dnf -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs     clang clang-devel rust cargo bindgen-cli meson ninja-build pkgconf-pkg-config     git-core python3-mako python3-packaging python3-pyyaml bison flex glslang     libdrm-devel libzstd-devel wayland-devel wayland-protocols-devel     libX11-devel libxcb-devel libxshmfence-devel expat-devel zlib-ng-compat-devel
+TOOLCHAIN_TX=$(dnf history list --reverse --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["id"])')
+test -n "$TOOLCHAIN_TX"
+git init -q "$SRC"
+git -C "$SRC" remote add origin "$MESA_CHROMAOS_REPOSITORY"
+git -C "$SRC" fetch --quiet --depth 1 origin "$ADVK_COMMIT"
+git -C "$SRC" checkout --quiet --detach FETCH_HEAD
+test "$(git -C "$SRC" rev-parse HEAD)" = "$ADVK_COMMIT"
+# Each immutable Rust wrap checks source_hash from this exact Mesa revision.
+(cd "$SRC" && meson subprojects download syn-2-rs proc-macro2-1-rs quote-1-rs unicode-ident-1-rs)
+CC=clang CXX=clang++ SOURCE_DIR="$SRC" BUILD_DIR="$BUILD_ROOT/build" DESTDIR="$STAGE" JOBS="$MESA_JOBS"     bash /usr/local/share/armada/advk/build.sh
+strip --strip-unneeded "$STAGE/usr/lib64/libvulkan_advk.so"
+python3 /usr/local/share/armada/advk/install.py --stage "$STAGE" --select-default
+install -m 0755 /usr/local/share/armada/advk/armada-vulkan /usr/local/bin/armada-vulkan
+install -d /usr/share/armada/build-inputs
+printf '%s\n' "$ADVK_COMMIT" > /usr/share/armada/build-inputs/advk-revision
+sha256sum /usr/lib64/libvulkan_advk.so > /usr/share/armada/build-inputs/advk.SHA256SUMS
+rm -rf "$BUILD_ROOT"
+dnf -y history undo "$TOOLCHAIN_TX" --skip-unavailable --setopt=clean_requirements_on_remove=False || true
+if ldd /usr/lib64/libvulkan_advk.so | grep 'not found' >&2; then
+    echo 'ADVK has unresolved runtime dependencies' >&2
+    exit 1
+fi
+python3 - <<'PY_ADVK_CHECK'
+import json
+p='/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json'
+assert json.load(open(p))['ICD']['library_path']=='/usr/lib64/libvulkan_advk.so'
+p='/usr/share/armada/vulkan/chromavk_icd.aarch64.json'
+assert json.load(open(p))['ICD']['library_path']=='/usr/lib64/libvulkan_chromavk.so'
+PY_ADVK_CHECK
+sha256sum -c /usr/share/armada/build-inputs/advk.SHA256SUMS
+dnf clean all
+EOF_ADVK
+# Only ship the pinned FC45 assets, not its system repository, V79 or sudoers.
+# The plugin frontend is prebuilt: no Node or untracked source tree in the image.
+COPY scripts/armada/pinned-inputs/prism/lock.json scripts/armada/pinned-inputs/prism/payload.zip /tmp/armada-pinned-prism/
+RUN <<'EOF_PRISM'
+set -eu
+if [ "$ENABLE_mesa_ARG" = "true" ] && [ "$DISPLAY_BACKEND" = "anland-wayland" ] && [ "$CHROMAVK_ARG" = "true" ]; then
+    dnf install -y --setopt=install_weak_deps=False python3-pyqt6-base layer-shell-qt qt6-qtwayland vulkan-loader
+    python3 /usr/libexec/armada/install-pinned-inputs --bundle /tmp/armada-pinned-prism
+    plugin=/usr/share/decky-plugins/armada-prism
+    test -f /usr/lib/decky-loader/armada-plugin-seed.py
+    test -f /usr/lib/armada/armada_launch_plugins.py
+    test -s "$plugin/dist/index.js"
+    test -x "$plugin/launch"
+    bash -n "$plugin/launch"
+    PYTHONPATH="$plugin/py_modules:$plugin" python3 -B -c 'import main; assert main.Plugin'
+    test -s /usr/share/chromaos/prism/prism_k1_flash_fp16.bin
+    test -s /usr/share/chromaos/prism/prism_dlss5_multi_400k_fp16.bin
+    test -s /usr/share/chromaos/prism/prism_dlss5_multi_1m_fp16.bin
+    test -x /usr/bin/chromaos-prism-ffx
+    test -s /usr/share/chromaos/prism-ffx/amd_fidelityfx_framegeneration_dx12.dll
+    test -x /usr/bin/chroma-hud
+    python3 -B /usr/share/chromaos-hud/chroma_hud.py --help >/dev/null
+    python3 -c 'from ctypes import CDLL; CDLL("libLayerShellQtInterface.so.6"); CDLL("/usr/lib64/chromaos-hud/libVkLayer_chroma_hud.so")'
+fi
+rm -rf /tmp/armada-pinned-prism
+EOF_PRISM
 
 # Portal packages are explicitly denied and removed as a family. Use rpm --nodeps
 # so Fedora's portal recommendations from Firefox/Plasma do not remove those apps.

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Explicit per-process choice; never alters a global ICD or a running compositor.
+set -euo pipefail
+case ${1:-} in
+    advk|chromavk) driver=$1; shift ;;
+    *) echo 'Usage: armada-vulkan {advk|chromavk} [--] command [args...]' >&2; exit 64 ;;
+esac
+[[ ${1:-} != -- ]] || shift
+(( $# )) || { echo 'Missing command' >&2; exit 64; }
+icd="/usr/share/armada/vulkan/${driver}_icd.aarch64.json"
+[[ -r $icd ]] || { echo "Missing driver manifest: $icd" >&2; exit 69; }
+export VK_DRIVER_FILES=$icd VK_ICD_FILENAMES=$icd
+exec "$@"

@@ -17,9 +17,24 @@ PLUGIN_DIRS = {
     "usr/share/decky-plugins/armada-compat",
 }
 RUNTIME_PREFIXES = ("usr/libexec/armada/", "usr/lib/armada/", "usr/share/armada/")
-# PRISM neural weights consumed by the Mesa-Chromaos Vulkan driver. Only the
-# driver's own model directory is writable through this installer.
-PRISM_PREFIXES = ("usr/share/chromaos/prism/",)
+# Never grant a whole usr/bin, lib64, Vulkan or sudoers prefix to an input.
+PRISM_PLUGIN = 'usr/share/decky-plugins/armada-prism'
+PLUGIN_DIRS.add(PRISM_PLUGIN)
+PRISM_FILES = {
+    'usr/bin/chromaos-prism-ffx', 'usr/bin/chroma-hud',
+    'usr/lib64/chromaos-hud/libVkLayer_chroma_hud.so',
+    'usr/share/applications/chromaos-hud.desktop',
+    'usr/share/chromaos-hud/chroma_hud.py',
+    'usr/share/vulkan/implicit_layer.d/VkLayer_chroma_hud.json',
+    'usr/share/doc/chromaos-prism/README.md',
+    'usr/share/chromaos/prism/prism_k1_flash_fp16.bin',
+    'usr/share/chromaos/prism/prism_dlss5_multi_400k_fp16.bin',
+    'usr/share/chromaos/prism/prism_dlss5_multi_1m_fp16.bin',
+    'usr/share/chromaos/prism-ffx/amd_fidelityfx_framegeneration_dx12.dll',
+    'usr/share/chromaos/prism-ffx/src/Makefile',
+    'usr/share/chromaos/prism-ffx/src/prism_ffx_fg.cpp',
+    'usr/share/chromaos/prism-ffx/src/prism_ffx_fg.def',
+}
 RUNTIME_FILES = {"usr/lib/decky-loader/armada-decky-sync"}
 
 def safe_path(name):
@@ -28,7 +43,7 @@ def safe_path(name):
             or str(path) != name or chr(92) in name):
         raise ValueError(f"unsafe input path: {name}")
     if not (name in RUNTIME_FILES or name.startswith(RUNTIME_PREFIXES)
-            or name.startswith(PRISM_PREFIXES)
+            or name in PRISM_FILES
             or any(name.startswith(p + "/") for p in PLUGIN_DIRS)):
         raise ValueError(f"unexpected input destination: {name}")
     return path
@@ -46,6 +61,12 @@ def read_bundle(bundle):
     replacements = manifest.get("replaceDirectories", [])
     if len(set(replacements)) != len(replacements) or not set(replacements) <= PLUGIN_DIRS:
         raise ValueError("unexpected replacement directory")
+    prism = manifest.get('name') == 'prism'
+    if prism and (replacements != [PRISM_PLUGIN] or not PRISM_FILES.issubset(expected)):
+        raise ValueError('incomplete PRISM bundle')
+    for name in expected:
+        if (name in PRISM_FILES or name.startswith(PRISM_PLUGIN + '/')) != prism:
+            raise ValueError(f'wrong bundle for PRISM destination: {name}')
     files = {}
     with zipfile.ZipFile(BytesIO(content)) as archive:
         for member in archive.infolist():

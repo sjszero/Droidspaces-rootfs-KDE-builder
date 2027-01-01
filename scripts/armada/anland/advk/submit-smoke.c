@@ -1,0 +1,19 @@
+#include <vulkan/vulkan.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define OK(call) do { VkResult r=(call); if(r!=VK_SUCCESS){fprintf(stderr,"%s: VkResult %d\n",#call,r);return 1;} }while(0)
+int main(void) {
+ VkInstance instance; VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};OK(vkCreateInstance(&ic,0,&instance));
+ uint32_t count=1;VkPhysicalDevice gpu;OK(vkEnumeratePhysicalDevices(instance,&count,&gpu));if(!count)return 2;
+ VkPhysicalDeviceProperties props;vkGetPhysicalDeviceProperties(gpu,&props);
+ uint32_t n=0;vkGetPhysicalDeviceQueueFamilyProperties(gpu,&n,0);VkQueueFamilyProperties *families=calloc(n,sizeof(*families));vkGetPhysicalDeviceQueueFamilyProperties(gpu,&n,families);
+ uint32_t q=0;while(q<n && !(families[q].queueFlags & (VK_QUEUE_GRAPHICS_BIT|VK_QUEUE_COMPUTE_BIT|VK_QUEUE_TRANSFER_BIT)))q++;free(families);if(q==n)return 3;
+ float priority=1;VkDeviceQueueCreateInfo qi={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=q,.queueCount=1,.pQueuePriorities=&priority};VkDeviceCreateInfo di={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&qi};VkDevice dev;OK(vkCreateDevice(gpu,&di,0,&dev));VkQueue queue;vkGetDeviceQueue(dev,q,0,&queue);
+ VkBufferCreateInfo bi={.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=4096,.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT};VkBuffer buffer;OK(vkCreateBuffer(dev,&bi,0,&buffer));VkMemoryRequirements req;vkGetBufferMemoryRequirements(dev,buffer,&req);
+ VkPhysicalDeviceMemoryProperties mem;vkGetPhysicalDeviceMemoryProperties(gpu,&mem);uint32_t mt=0;while(mt<mem.memoryTypeCount && (!(req.memoryTypeBits&(1u<<mt)) || !(mem.memoryTypes[mt].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))mt++;if(mt==mem.memoryTypeCount)return 4;
+ VkMemoryAllocateInfo ai={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.allocationSize=req.size,.memoryTypeIndex=mt};VkDeviceMemory memory;OK(vkAllocateMemory(dev,&ai,0,&memory));OK(vkBindBufferMemory(dev,buffer,memory,0));void *mapped;OK(vkMapMemory(dev,memory,0,VK_WHOLE_SIZE,0,&mapped));
+ VkCommandPoolCreateInfo pi={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=q};VkCommandPool pool;OK(vkCreateCommandPool(dev,&pi,0,&pool));VkCommandBufferAllocateInfo ca={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};VkCommandBuffer cmd;OK(vkAllocateCommandBuffers(dev,&ca,&cmd));VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};OK(vkBeginCommandBuffer(cmd,&begin));vkCmdFillBuffer(cmd,buffer,0,4096,0x13579bdf);
+ VkMemoryBarrier barrier={.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT};vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,0,0,0);OK(vkEndCommandBuffer(cmd));VkFenceCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};VkFence fence;OK(vkCreateFence(dev,&fi,0,&fence));VkSubmitInfo submit={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};OK(vkQueueSubmit(queue,1,&submit,fence));OK(vkWaitForFences(dev,1,&fence,VK_TRUE,5000000000ull));
+ VkMappedMemoryRange range={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=memory,.size=VK_WHOLE_SIZE};OK(vkInvalidateMappedMemoryRanges(dev,1,&range));uint32_t *data=mapped;for(unsigned i=0;i<1024;i++)if(data[i]!=0x13579bdf){fprintf(stderr,"word %u: %08x\n",i,data[i]);return 5;}
+ printf("GPU_SUBMIT_OK device=%s words=1024 pattern=13579bdf fence=signaled\n",props.deviceName);vkUnmapMemory(dev,memory);vkDestroyFence(dev,fence,0);vkDestroyCommandPool(dev,pool,0);vkDestroyBuffer(dev,buffer,0);vkFreeMemory(dev,memory,0);vkDestroyDevice(dev,0);vkDestroyInstance(instance,0);return 0;
+}

@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# Called by armada_launch_plugins as the Steam user, not by PluginLoader.
+if [[ -r $HOME/.config/armada/prism.json && -x /usr/bin/armada-prism ]]; then
+    ARMADA_PRISM_AUTO=1 exec /usr/bin/armada-prism "$@"
+fi
+exec "$@"

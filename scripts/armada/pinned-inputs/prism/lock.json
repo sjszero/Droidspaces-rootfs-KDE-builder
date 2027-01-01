@@ -1,20 +1,110 @@
 {
   "archive": "payload.zip",
-  "archiveSha256": "7748ec974c884dd7486708b27b71f2e2afe31498ed2bd9ea6484ba79c5bc51ea",
+  "archiveSha256": "4fd553a57b44f2da4e2de6757a45e7b247de8901e5216f346d8c85a7060931ec",
   "files": {
+    "usr/bin/chroma-hud": {
+      "mode": 493,
+      "sha256": "1ce83a48cc112d634a8e5cfd19bfd1f400e1d17d18b044a0f1720ca592325908"
+    },
+    "usr/bin/chromaos-prism-ffx": {
+      "mode": 493,
+      "sha256": "f0df55e5c2b62971364654cd90351c8b8e31a3b4d6675321cccb0ac367cbafdc"
+    },
+    "usr/lib64/chromaos-hud/libVkLayer_chroma_hud.so": {
+      "mode": 420,
+      "sha256": "346c2c8755b9d3475979275fd6185c680053f30e29618b973e7c80dd5bb3bd1c"
+    },
+    "usr/share/applications/chromaos-hud.desktop": {
+      "mode": 420,
+      "sha256": "958832449fab69acf92a466a170df06bacc20081cddd4f77c37f7c3f9db1be22"
+    },
+    "usr/share/chromaos-hud/chroma_hud.py": {
+      "mode": 420,
+      "sha256": "b6fafac4b558608f9b2ba637ee8da08112fe2c73bc5f47891c34d1c9dd0bd0a5"
+    },
+    "usr/share/chromaos/prism-ffx/amd_fidelityfx_framegeneration_dx12.dll": {
+      "mode": 420,
+      "sha256": "b0739bf01ee7dfd2c81b405450d59592e90ce4ae2ac1db503f8972b2c3bf19a8"
+    },
+    "usr/share/chromaos/prism-ffx/src/Makefile": {
+      "mode": 420,
+      "sha256": "bc13c28323f1f2e419d3993790a8356bdd4db01a53dd5753edeb8c638223f71d"
+    },
+    "usr/share/chromaos/prism-ffx/src/prism_ffx_fg.cpp": {
+      "mode": 420,
+      "sha256": "21bb4f25770090f10792f7a5ece3bba3bdb5ec7fef828916c218c094ccb01d19"
+    },
+    "usr/share/chromaos/prism-ffx/src/prism_ffx_fg.def": {
+      "mode": 420,
+      "sha256": "fcc257fb6c509bff6ed8bd6538c4c53bf6e545fad62756808a9f1db2faa18e75"
+    },
+    "usr/share/chromaos/prism/prism_dlss5_multi_1m_fp16.bin": {
+      "mode": 420,
+      "sha256": "166833c7af5da3902a3bc0db08728dacc406eb93110974eaed312801e5292f58"
+    },
     "usr/share/chromaos/prism/prism_dlss5_multi_400k_fp16.bin": {
       "mode": 420,
+      "sha256": "5e4b1d6a020509dfd872a83ba76cddc86220f4801de5469dd372718021696d44"
+    },
+    "usr/share/chromaos/prism/prism_k1_flash_fp16.bin": {
+      "mode": 420,
       "sha256": "3bc7f22e1b2eb3539be55059774e9da672ea49fade41e42841bb000dee61d666"
+    },
+    "usr/share/decky-plugins/armada-prism/dist/index.js": {
+      "mode": 420,
+      "sha256": "650ca7f191ccd966b60155a4a1b8a7dafa5bf17949b598ad19e88f1b48c88ad6"
+    },
+    "usr/share/decky-plugins/armada-prism/launch": {
+      "mode": 493,
+      "sha256": "4355fa426652866f67a67e9351ee2f3c5b3432c2a6005c14fab5bfe04a72b45b"
+    },
+    "usr/share/decky-plugins/armada-prism/main.py": {
+      "mode": 420,
+      "sha256": "bcb9a2854f292c53956c3e249374ea827690c84cbe6287d79b5e6fd78dc73a56"
+    },
+    "usr/share/decky-plugins/armada-prism/package.json": {
+      "mode": 420,
+      "sha256": "f6380550fb19caae1a8c79ed64d8bd9d31de65f0dd91bcb8727508ca6e3d3472"
+    },
+    "usr/share/decky-plugins/armada-prism/plugin.json": {
+      "mode": 420,
+      "sha256": "084a83c2e341d2f7cb471c6a6999b112b7a9505c5d7c408158399a9f126d594b"
+    },
+    "usr/share/decky-plugins/armada-prism/py_modules/armada_ffx.py": {
+      "mode": 420,
+      "sha256": "9422b6268b5dd1db95749a753aa1d5869b4d329a4e16e329eced508bb98f4f9d"
+    },
+    "usr/share/decky-plugins/armada-prism/py_modules/armada_prism.py": {
+      "mode": 420,
+      "sha256": "6bc50a97a6d33d2f4f6a8f83d434561bbda9b576b0cd52ce32e96db4810e341e"
+    },
+    "usr/share/doc/chromaos-prism/README.md": {
+      "mode": 420,
+      "sha256": "b9c0e0c5b695ae4e6b06af6462ab86b85c31e530ddee86359b98f4127fe5d605"
+    },
+    "usr/share/vulkan/implicit_layer.d/VkLayer_chroma_hud.json": {
+      "mode": 420,
+      "sha256": "dc86509cbc35056e0525a371e648e763aefb1e53eb7921cf8b06db5cdff73be3"
     }
   },
   "name": "prism",
   "provenance": {
-    "file": "prism_k1_flash_fp16.bin",
-    "repository": "https://huggingface.co/mycode002/prism-k1-flash",
-    "sha256": "3bc7f22e1b2eb3539be55059774e9da672ea49fade41e42841bb000dee61d666",
-    "size": 802480,
-    "state": "PRISM K1 Flash FP16 weights; installed under the name the Mesa-Chromaos PRISM loader probes by default"
+    "deckySourceSha256": {
+      "package-lock.json": "0e43fb75ca8da5c5c022e34325d6b89b4875a051b9197935810b183f24d0f681",
+      "rollup.config.js": "995e16dbd87ca9e6e0201ec3adf8a56d9b7b6cbcaf3e6a1ecf79d21cad5da5e4",
+      "src/index.tsx": "ab81dec3f07a8b934a2a6e2ca532a85cb57eadb80593dbb36c59427b4c357f54",
+      "tsconfig.json": "ae3057c717bb017bfd87de210b2c1b4f20dcc902930ad80f9c4e55cbea793b83"
+    },
+    "repository": "https://repo.code002.xyz/rpm/45/aarch64/",
+    "rpmSha256": {
+      "chromaos-hud-1.1.0-2.chromaos.fc45.aarch64.rpm": "ad3655a26652d39b37936ef7229b71b854300936763bee06f3aedd0a318438aa",
+      "chromaos-prism-1.1.0-1.chromaos.fc45.aarch64.rpm": "be468d4c2bf5d7d8881b6c8080c4c65e19aaa015c77e37536e0df92d6e15fdc9",
+      "chromaos-prism-ffx-1.0.0-1.chromaos.fc45.noarch.rpm": "e15aa01c358ede105a216025721bbc83a1dfd03e0f443af723653f5fca4ea1ee"
+    },
+    "state": "Three PRSN models; FFX Track B shim; per-game HUD. No V79 daemon, sudoers or DDR helper."
   },
-  "replaceDirectories": [],
+  "replaceDirectories": [
+    "usr/share/decky-plugins/armada-prism"
+  ],
   "schema": 1
 }
