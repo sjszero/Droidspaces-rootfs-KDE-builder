@@ -1,6 +1,6 @@
 {
   "archive": "payload.zip",
-  "archiveSha256": "4fd553a57b44f2da4e2de6757a45e7b247de8901e5216f346d8c85a7060931ec",
+  "archiveSha256": "727f60a94915680fce262d49f40e11c3a5f3104b42a4b96fb9c86d48a887de60",
   "files": {
     "usr/bin/chroma-hud": {
       "mode": 493,
@@ -52,7 +52,7 @@
     },
     "usr/share/decky-plugins/armada-prism/dist/index.js": {
       "mode": 420,
-      "sha256": "650ca7f191ccd966b60155a4a1b8a7dafa5bf17949b598ad19e88f1b48c88ad6"
+      "sha256": "eb4deb21b61b4144038dc60eb1cb0dc0b0d88aa7c498e633a6157fe57c3668b8"
     },
     "usr/share/decky-plugins/armada-prism/launch": {
       "mode": 493,
@@ -60,7 +60,7 @@
     },
     "usr/share/decky-plugins/armada-prism/main.py": {
       "mode": 420,
-      "sha256": "bcb9a2854f292c53956c3e249374ea827690c84cbe6287d79b5e6fd78dc73a56"
+      "sha256": "2eab7fb34ba80dff1c28674da2b24a4a8ca9e6364294e79a34994f7e2bafa609"
     },
     "usr/share/decky-plugins/armada-prism/package.json": {
       "mode": 420,
@@ -76,7 +76,7 @@
     },
     "usr/share/decky-plugins/armada-prism/py_modules/armada_prism.py": {
       "mode": 420,
-      "sha256": "6bc50a97a6d33d2f4f6a8f83d434561bbda9b576b0cd52ce32e96db4810e341e"
+      "sha256": "a84e8840b58a8362ae11e5034942e4fb0d268d8e8333368284664a75b8d141c6"
     },
     "usr/share/doc/chromaos-prism/README.md": {
       "mode": 420,
@@ -92,7 +92,7 @@
     "deckySourceSha256": {
       "package-lock.json": "0e43fb75ca8da5c5c022e34325d6b89b4875a051b9197935810b183f24d0f681",
       "rollup.config.js": "995e16dbd87ca9e6e0201ec3adf8a56d9b7b6cbcaf3e6a1ecf79d21cad5da5e4",
-      "src/index.tsx": "ab81dec3f07a8b934a2a6e2ca532a85cb57eadb80593dbb36c59427b4c357f54",
+      "src/index.tsx": "023c83f62fce85450e4a340c72fefdc75dd789372551897aac63246ec1cd73f4",
       "tsconfig.json": "ae3057c717bb017bfd87de210b2c1b4f20dcc902930ad80f9c4e55cbea793b83"
     },
     "repository": "https://repo.code002.xyz/rpm/45/aarch64/",

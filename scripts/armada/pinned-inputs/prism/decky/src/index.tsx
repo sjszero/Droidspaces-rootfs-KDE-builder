@@ -4,9 +4,25 @@ import { useEffect, useState } from 'react';
 
 type Profile = { enabled: boolean; target: string; model: string; sharpness: number; gpuOnly: boolean };
 type Profiles = Record<string, Profile>;
+type Service = {
+  status: 'available' | 'permission_denied' | 'unavailable' | 'timeout' | 'protocol_error' | 'probe_error';
+  path: string | null; via: 'plugin' | 'session';
+};
+function serviceLabel(service: Service | undefined, profile: Profile): string {
+  if (!profile.enabled) return 'PRISM 已关闭';
+  if (profile.gpuOnly) return '已强制使用 GPU 光流';
+  switch (service?.status) {
+    case 'available': return '光流服务已响应 · 启动时优先 NPU';
+    case 'permission_denied': return '插件权限受限 · 无法确认游戏会话状态';
+    case 'unavailable': return '光流服务未连接 · 启动时将尝试 GPU 回退';
+    case 'timeout': return '光流服务响应超时 · 启动时将尝试 GPU 回退';
+    case 'protocol_error': return '光流服务协议异常 · 请检查 Android 助手';
+    default: return '光流服务状态未知 · 请重新检测';
+  }
+}
 type State = {
   profiles: Profiles; defaults: Profile; games: Record<string, string>; targets: string[];
-  models: string[]; socket: boolean; auto: boolean; ffx: boolean;
+  models: string[]; service: Service; socket: boolean; auto: boolean; ffx: boolean;
 };
 const targets: Record<string, string> = {
   inplace: '原分辨率 · 仅增强', '900p': '1600 × 900', '1080p': '1920 × 1080', '1440p': '2560 × 1440',
@@ -85,7 +101,27 @@ function Panel() {
       setKey(scope); setSharp(null); remember(data); setBridge('unknown');
     });
   }
+  const applyService = (service: Service) => {
+    if (cache) remember({ ...cache, service, socket: service.status === 'available' });
+  };
+  const detect = () => run(async () => { applyService(await call<[], Service>('get_service')); });
   useEffect(load, []);
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const service = await call<[], Service>('get_service');
+        if (active) applyService(service);
+      } catch {
+        if (active) applyService({ status: 'probe_error', path: null, via: 'plugin' });
+      }
+      // Only refresh service state: never reset scope, slider, bridge, or profiles.
+      if (active) timer = setTimeout(refresh, 10000);
+    };
+    timer = setTimeout(refresh, 10000);
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
   if (!state) return <PanelSection title="PRISM"><Row>{message || '正在读取配置…'}</Row>
     {!busy && <Row><ButtonItem onClick={load}>重试</ButtonItem></Row>}</PanelSection>;
 
@@ -136,8 +172,12 @@ function Panel() {
       <Select label="配置范围" disabled={busy} value={key} values={{ global: '全局默认', ...state.games }}
         change={v => { scope = v; chosen = true; setKey(v); setSharp(null); setConfirm(false); setBridge('unknown'); setMessage(''); }} />
       <Row><div style={hint}>{perGame ? state.profiles[key] ? '独立配置' : '跟随全局 · 改动即独立' : '独立配置优先'}
-        {' · '}{state.socket ? '检测到光流套接字' : '无光流服务 · GPU 回退'}<br/>
-        {state.auto ? 'Armada 启动链自动应用' : '旧版启动项：armada-prism %command%'}</div></Row>
+        {' · '}{serviceLabel(state.service, base)}<br/>
+        {state.service?.via === 'session' && <>已按游戏会话权限检测<br/></>}
+        {state.service?.path && <>{state.service.path}<br/></>}
+        {state.auto ? 'Armada 启动链自动应用' : '旧版启动项：armada-prism %command%'}<br/>
+        服务探测不代表当前游戏已启用 NPU；设置在下次启动游戏生效。</div></Row>
+      <Row><ButtonItem disabled={busy} onClick={detect}>重新检测光流服务</ButtonItem></Row>
       <Row><ToggleField label="启用 PRISM" checked={base.enabled} disabled={busy} onChange={enabled => save({ enabled })}/></Row>
       {base.enabled && <>
         <Select label="目标分辨率" value={base.target} disabled={busy} values={modeOptions} change={target => save({ target })}/>
