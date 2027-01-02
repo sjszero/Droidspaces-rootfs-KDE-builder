@@ -2317,3 +2317,234 @@ Android Anland app       ──consumer hello──┘   （监听 /data/local/D
 ### 仍未验证
 - 未执行正式 gamescope RPM 构建/安装、完整 RootFS 镜像重建或新图形会话验收；真实触控、HDR、resize/reconnect、PRISM 兼容分支及游戏效果仍须独立验证。仓库内 PRISM wrapper 的新选择逻辑尚未部署到当前运行容器。
 - box64 候选源码编译及 62 项 CTest 通过，MangoHud 候选源码编译通过但关闭测试；两者的正式 pin/配方尚未切换。FEX Android 补丁重基及 Control/runtime bundle 更新未完成，不能把本次提交视为所有组件升级完成。
+
+
+## 2027-01-02 — PRISM Decky 光流服务误报与会话权限探测
+
+### 现象、取证与根因
+
+- 用户已确认 `/run/anland-prism/prismd.sock` 存在，但面板始终显示「无光流服务 · GPU 回退」，调整配置也不改变状态行。
+- 目录实际为 `0750 root:droidspaces-gpu`，socket 为 `0660 root:droidspaces-gpu`，组 ID 为 `786`。Decky 原插件 PID `603` 的 UID/GID 均为 `1001`，但 `/proc/603/status` 的 `Groups:` 为空；游戏会话和 Gold 登录会话则拥有组 `786`。
+- 原 `get_state()` 用插件进程内的 `Path.is_socket()` 判断服务，目录穿透被拒绝后得到 False；原前端只在挂载时取一次状态。真实 Steam → Decky RPC 同样返回 `socket=false`，因此是可复现的权限视角误报，不是 socket 不存在。
+- Android prismd 的 24 字节 PRSM PING 成功；此前已知 2 像素位移的 FLOW 请求得到 45 个有效块，全部 `dx=-32, dy=0, conf=255`，`dsp_rpc_us=3974`、`rtt_us=3997`。这证明服务和当时的光流后端健康，不能据旧面板断言游戏必定回退 GPU。
+
+### 双线修复
+
+- **仓库**：修改 pinned PRISM 插件的 `main.py`、共享 `armada_prism.py` 和 `src/index.tsx`，实际执行 `tsc --noEmit && rollup -c && pack.py`，同步刷新 `payload.zip` 与 `lock.json`。
+- 用有限时的协议 PING 取代文件存在性检查；区分可用、权限不足、连接不可用、响应超时和协议异常。单 socket 探测预算 0.5 秒，不请求 FLOW、不改变 daemon。
+- 仅直接探测遇到权限不足时，通过**同 UID 的 systemd user manager**执行一次只读探针，继承游戏会话的附加组。命令前台等待并自动回收，服务 `RuntimeMaxSec=3s`、调用超时 4 秒；不使用 sudo/root helper，不改 socket 权限，不修改 Decky 进程组。清理 PyInstaller 的动态库环境，使用固定 `/usr/bin/python3 -I`。
+- 新增独立 `get_service` RPC；面板打开期间每 10 秒刷新，并提供「重新检测光流服务」。刷新不重读游戏库、不覆盖 profile、配置范围、锐度或 FFX 状态；卸载时取消定时器。
+- 前端区分「PRISM 已关闭」「已强制使用 GPU 光流」「服务已响应」和「插件权限受限」，明确提示设置在下次启动游戏生效，服务可达不等于当前游戏已实际启用 NPU。
+- **容器**：同步 `/usr/share/decky-plugins/armada-prism` 与 `/home/Gold/homebrew/plugins/armada-prism` 中上述三个运行时文件，逐文件 SHA256 验证。通过现有 Steam CEF 上的 Decky API 仅禁用/启用 Armada PRISM，再用 Decky 的 `setActivePlugin('Armada PRISM')` 重选原本已打开的面板；未重启整个 Loader 或图形会话。Decky 重载插件后仍可能保留旧 activePlugin 对象，必须重选面板才能替换已挂载的旧组件。
+
+### 实测与回归
+
+- 用真实 `setpriv` 构造 UID/GID `1001`、附加组为空的进程：直接 PING 返回 `permission_denied`，`get_state` 与 `get_service` 均返回 `available`、`via=session`，两次 RPC 合计约 **331 ms**。该测试不修改用户配置。
+- 实际 Decky 新插件 PID `507673` 仍然附加组为空，但真实 Steam → Decky RPC 已返回 `socket=true`、`status=available`、`path=/run/anland-prism/prismd.sock`、`via=session`。
+- 实际 QAM DOM 已出现「**光流服务已响应 · 启动时优先 NPU**」「已按游戏会话权限检测」及 socket 路径，旧误报文本消失；观察到真实定时 `get_service` 请求返回成功，未替换其响应。
+- PRISM 专项 **21/21** 通过；全仓 **187** 项、`OK (skipped=16)`。新增 13 项覆盖真实 UNIX socket 的完整/分片响应、坏 magic、错误状态、非法 payload 长度、EOF、权限/超时分离、会话探测失败/非法输出、非递归降级、独立 RPC、刷新清理及 Node 执行实际发布 JS 的全部状态分支。
+- pinned ZIP 可重复生成且逐字节相同；相对原 ZIP 只有 `main.py`、`py_modules/armada_prism.py`、`dist/index.js` 三个成员变化，模型、FFX、HUD 等 RPM 资产不变。
+- 用户 `prism.json` 与修改前 SHA256 一致；仍为全局开启、`1m`、`gpuOnly=false`、原分辨率、锐度 45。socket/目录权限保持 `0660/0750`。
+- gamescope 会话 MainPID **676**、合成器 PID **802**，Decky Loader MainPID **413**，重启次数均未增加。证据、修改前备份和回归日志保存在 `~/.cache/armada-prism-20270102/`。
+
+### 仍未验证
+
+- 未重建完整 ArmadaOS 镜像；本次新改动未 commit/push。
+- 未启动或重启用户游戏来验证其实际 NPU/GPU 路径、画质、帧率或插帧。现有证据只证明服务协议健康、会话可访问、启动包装器配置正确，以及插件状态显示和刷新已修复。
+
+## 2027-01-02 — code002 Fedora 45 Mesa RPM 隔离实测（OpenGL/KGSL）
+
+### 范围与版本纠正
+- 源：`https://repo.code002.xyz/rpm/45/aarch64/`。盘点 50 个 Mesa 包；实际隔离下载、校验和解包五个版本的六类运行时包，共 **30 个 RPM**，不包含 devel/OpenCL 测试。版本为 `27.0.0-34`、`27.0.2-1`、`27.0.3-1`、`27.0.6-1`、`27.0.7-1`，均为 `chromaos.fc45.aarch64`。
+- 当前 RPM 数据库写的是 Mesa `26.3.2-3.fc44`，但真正加载的是此前已适配 KGSL 的本地 `27.0.0-devel (git-7d463fbc95)`。新版 `27.0.7` RPM 内的运行时同样报告 `Mesa 27.0.0-devel`，没有 git revision，不能把包版本号直接当作上游 Mesa point release。
+- 新包要求 `libLLVM.so.23.1`；Fedora 45 的 LLVM 又要求 `GLIBC_2.44` 和 `libxml2.so.16`。私有解包 `llvm-libs-23.1.2-2.fc45`、`glibc-2.44-1.fc45`、`libxml2-2.15.4-1.fc45`，用配套 `usr/lib/ld-linux-aarch64.so.1 --library-path ...` 启动**测试子进程**，未安装 RPM、未执行 scriptlets、未替换宿主 glibc。
+
+### OpenGL/EGL 实测
+| 路径 | 结果 |
+|---|---|
+| 现役 KGSL 原生 GL/GLES | surfaceless、X11、Wayland × GL 4.6 / GLES 3.2，共 6 个上下文，42/42 检查通过 |
+| 现役 Zink + 现役 ChromaVK | 同样 6 个上下文，42/42 检查通过 |
+| 最新 RPM 原生 KGSL / Zink + 新 ChromaVK | 相同 12 个上下文均在 `eglInitialize` 失败，`EGL_NOT_INITIALIZED (0x3001)`，未进入像素校验 |
+| 最新 RPM 自动选驱动 | 回退到 `llvmpipe (LLVM 23.1.6, 128 bits)`，GL 4.6 的 7/7 检查虽通过，但这是 CPU 软件渲染 |
+| 最新 RPM 显式 llvmpipe | GL 4.6 和 GLES 3.2 分别 7/7 通过，只用于验证库加载与基础 GL 栈 |
+| 最新 RPM Zink + **现役本地 Vulkan** | 三平台 × 两 API 共 6 个上下文，42/42 检查通过；GLX 另报 `direct rendering: Yes`、`Accelerated: yes`、GL core/compat 4.6、GLES 3.2 |
+- 7 项检查为 RGBA8 FBO、4096 像素清除读回、三角形着色器读回、alpha 混合、纹理采样、compute shader SSBO 的 64 值核对、无 GL error。三角形绘制前先清黑，避免“没有画但沿用上一次 clear”假通过；另编译故意删掉该 draw 的负例，真实返回 rc=1，三角形和后续混合两项正确失败。
+- 五个版本分别执行原生 GL、原生 GLES、Zink GL、Vulkan 枚举，共 20 次硬件初始化检查：GL/GLES/Zink 全部初始化失败，Vulkan 全部 `vkEnumeratePhysicalDevices: ERROR_INITIALIZATION_FAILED`。最新版本另覆盖三平台完整矩阵。
+- `glmark2 --validate` 在现役驱动上也出现 Failure 且退出码为 0，因此不拿它作为正确性判据。
+
+### 定位证据与适配判断
+- 成对 strace 证明：新驱动确实加载私有 Mesa/LLVM/glibc，查询 `/dev/dri/renderD128` 的 DRM 版本，但未打开 `/dev/kgsl-3d0`；现役版本会打开 KGSL 并完成渲染。同一 UID、附加组与设备权限保持不变。
+- 当前确实有 render node，libdrm 实查名称为 **`msm_drm`**、版本 `1.4.0`，不能笼统声称此容器没有 DRM 节点。它的存在不等于标准 Mesa MSM 路径可用。
+- 五个 RPM 版本的 Gallium/EGL/Vulkan 库均没有现役库中的 `/dev/kgsl-3d0` 标记，Gallium 也没有现役的 `FD_FORCE_KGSL` 标记；结合 strace 与仓库既有 `mesa-chromaos/0001` KGSL 移植补丁，**证据指向 RPM 不含当前运行链路所需的 KGSL 容器适配**。未获取其构建 spec，不能声称已确定全部编译选项。
+- 用相同私有 fc45 loader/glibc 跑现役原生及 Zink 驱动，两者仍 7/7 通过；新包 llvmpipe 和“新 Zink + 旧 Vulkan”也通过，故不能把硬件初始化失败简单归咎于新旧 glibc 混用或缺库。
+
+### OpenGL 短性能对照（仅参考）
+- `glmark2 2023.01 --off-screen --size 800x600 --frame-end finish`，build/texture/shading/bump/refract 五个场景各 1 秒；A=现役 Zink、B=RPM 新 Zink，均使用现役 Vulkan 和私有 fc45 runtime，以 A1/B1/B2/A2 顺序各跑两次。不是完整 glmark2 默认场景集，也不是游戏性能。
+- A 总分 **535 / 579**，B 总分 **597 / 603**；现役原生 KGSL 额外一次参考为 **434**，不能用这个单样本直接推出原生与 Zink 的普遍优劣。
+| 场景 | 现役 Zink 平均 FPS | 新 Zink + 现役 Vulkan 平均 FPS | 变化 |
+|---|---:|---:|---:|
+| build | 774.5 | 806.5 | +4.1% |
+| texture | 630.0 | 650.5 | +3.3% |
+| shading | 648.0 | 746.5 | +15.2% |
+| bump | 495.0 | 603.0 | +21.8% |
+| refract | 244.5 | 200.5 | -18.0% |
+- 短跑总分均值约 +7.7%，但 A 自身有明显波动，refract 反而约 -18%；样本过短，不能宣称游戏提升 7.7%。
+
+### 容器与仓库处理
+- **容器**：所有新库、ICD、测试程序和日志仅保留在 `~/.cache/chroma-driver-test-20270102/`；私有 Vulkan manifest 的绝对库路径已指向解包文件。系统 Mesa/Vulkan/GBM/glibc 六个关键文件 SHA256 和已安装 RPM 版本前后完全一致。gamescope/合成器/Decky PID 保持 `676/802/413`，gamescope 与 Decky `NRestarts=0`。
+- **仓库**：仅追加本条评测记录；不改 Mesa pin、四份 KGSL 容器补丁、Dockerfile 或默认 ICD；原有 PRISM 未提交改动保留。本次不 commit/push。建议保持现役驱动，若要整体升级应先对源码重放/重基容器适配后再单独构建验证，不能直接装这批 RPM 替换。
+- 结构化证据：`report.json`、`matrix-latest.json`、`matrix-versions.json`、`matrix-mixed-zink.json`、`system-state-before/after.json`、`evidence/*.log` 与 `*.trace`；可复现入口为缓存中的 `run-driver-test.py`。RPM SHA256 均与源元数据匹配；未导入或认证未知 RPM 签名密钥。
+
+### 仍未验证
+- 没有安装/切换默认驱动、重启图形会话、重建完整镜像、执行服务器 Podman 构建，或在原生 ChromaOS/MSM DRM 系统复现。结论限定当前 ArmadaOS 44 / Android KGSL / Adreno 750 容器。
+- 没有真实游戏、长期稳定性、实际窗口 swap/呈现链路专项、HDR、帧时间分布、PRISM 插帧、OpenCL 或视频编解码结论。混合 Zink 通过不等于整套源驱动可用，也不应直接全局部署到当前 fc44 会话。
+
+## 2027-01-02 — code002 Fedora 45 源非 Mesa 组件隔离审计
+
+### 范围与盘点
+- 源：`https://repo.code002.xyz/rpm/45/aarch64/`，全源 75 个 RPM；排除 `mesa-*` 后为 **25 个 RPM / 14 个组件名**，最新版合计 4.94 MiB。逐包下载并核对 repomd `checksum` 全部匹配；签名密钥 ID `49b615f6de15c78b`，本机 rpmdb 无该公钥（NOKEY），未导入、未安装。
+- 全部 RPM 用 `rpm2cpio | cpio` 解包到 `~/.cache/chroma-components-audit-20270102/unpacked/`，`rpm -qp --info/--scripts/--dump/--filecaps/--changelog` 存 `metadata/`；未执行任何 scriptlet。
+- 组件：`chromaos-desktop-config 45-10`、`chromaos-firstboot 1.0-9`、`chromaos-gaming 1.4.2-1`（源内 4 个版本）、`chromaos-hexagonrpc 0.5.0-2`、`chromaos-hud 1.1.1-1`（4 版本）、`chromaos-iio-sensor-proxy 3.9-11`、`chromaos-libssc(+devel) 0.4.4-1`、`chromaos-prism 2.1.0-1`（4 版本）、`chromaos-prism-ffx 1.1.0-1`、`chromaos-release 45-15`、`chromaos-steam-arm64 1.0.0-1`、`chromaos-vaapi-iris 1.1.0-4`、`chromart-bench 1.1.0-1`。
+- 容器现装对照：仅 `chromart-bench 1.1.0-1.chromaos.fc45` 已装且 `/usr/bin/chromart-bench` 与源内**逐字节相同**；`hexagonrpc`、`libssc`、`iio-sensor-proxy` 为 fc44.armada 自建版（二进制哈希与源内 fc45 均不同）；`chromaos-hud` 只有手工并存文件（layer `.so` 与 `chroma-hud` 与源 1.1.1 同哈希，`chroma_hud.py` 与 implicit-layer JSON 被改过，缺 `chromaos-ddr-stats` 与 sudoers）；`/usr/share/chromaos/prism` 是旧权重集（`prism_dlss5_multi_400k/1m` + `prism_k1_flash`），与源内 2.1.0 权重集不同。其余 13 个组件名均未安装。
+
+### 驱动关系：ADVK 与这些组件的能力边界
+- 仓库记录（`docs/zh/ArmadaOS维护.md` 2027-01-02 节与 `scripts/armada/anland/armada-prism.sh:21`）明确：新镜像以 **ADVK** 为默认 Vulkan ICD，PRISM 依赖 `VK_CHROMA_prism` 回退到保留的 ChromaVK。
+- **本运行容器尚未切默认**：`/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json` 指向 `libvulkan_freedreno.so`，其 SHA256 与 `libvulkan_chromavk.so` 完全相同（`32f33959…`），默认设备为 `ChromaVK Adreno (TM) 750`；ADVK 只能用 `armada-vulkan advk` 进程级选择（`ADVK FD750`，`ADVK (IR-Next Adreno Gen7) Mesa 27.0.0-devel (git-8f1acdc23e)`）。
+- vulkaninfo 实测运行时能力：ADVK 暴露 273 个 device extension，但 `VK_CHROMA_prism` = **0**、`VK_KHR_ray_query` = **0**；ChromaVK 为 1 与 2。ADVK 二进制里出现 `VK_CHROMA_prism` 字符串只是扩展名表，运行时未启用（`armada-vulkan advk vulkaninfo` 中不出现）。
+- 结论：PRISM 三件套（`chromaos-prism`、`chromaos-gaming`、`chromaos-prism-ffx` Track B）和 `chromart-bench` 只能在 ChromaVK 下工作；HUD 隐式层与驱动无关，在 ADVK 下 `VK_LOADER_DEBUG=layer` 正常枚举、`vulkaninfo` rc=0。
+
+### 逐组件实测结论
+| 组件 | 关键证据 | 结论 |
+|---|---|---|
+| chromaos-prism 2.1.0 | `prismd` 链接 `libcdsprpc.so.1`，socket `/run/prismd.sock`，远端 `file:///libprism_npu_skel.so?...&_dom=cdsp`；`libprism_npu_skel.so` 是 QUALCOMM DSP6（Hexagon V79, Clang 21.0.04）ELF；隔离启动 `rc=1`，`[prismd] prism_npu_open failed: rc=0x72`；strace 显示依次 `openat("/dev/fastrpc-cdsp-secure")`、`openat("/dev/fastrpc-cdsp")` 均 `ENOENT` | NPU 路径在本容器不可用（无 `/dev/fastrpc*`）；GPU Track A 由 ChromaVK 内置，可用 |
+| 权重兼容性 | 现役 ChromaVK 字符串只认 `prism_dlss5_multi_400k_fp16.bin`、`prism_sr_unet_v2_fp16.bin`；源内 27.0.7 ChromaVK 同时认 `prism_dlss5_multi_400k` 与 `prism_k2_*`/`prism_fg_k2` 两套 | 源内 2.1.0 权重与现役 ChromaVK **不匹配**，权重与驱动必须成对升级 |
+| chromaos-vaapi-iris 1.1.0-4 | `msm_drv_video.so` 仅导出 `__vaDriverInit_1_24`；容器 `libva-2.23.0`，ffmpeg 报 `has no function __vaDriverInit_1_0`；驱动硬编码 `/dev/video0`、`/dev/video1`，本容器 codec 节点是 `video32/33`（`msm_vidc_v4l2`），`video0/1` 是相机 | 双重不匹配，装了也不能解码；包 `Requires: libva >= 2.20` 欠约束 |
+| chromaos-hud 1.1.1 | layer `.so` 与系统并存文件同哈希，ADVK/ChromaVK 下均可加载；DDR 统计经 sudo 只读 `cat /sys/kernel/debug/qcom_stats/ddr_stats`（Gold 直读被拒）；仓库 JSON **无** `ARMADA_CHROMA_HUD` 门控，系统副本有 | 组件本身可用；需注意仓库 JSON 会默认隐式加载层，且会新增 `%wheel NOPASSWD` sudoers 条目（范围窄，仅只读 cat 固定文件） |
+| chromaos-hexagonrpc 0.5.0-2 | `hexagonrpcd -h` 要求 `-f DEVICE`（FastRPC 设备节点）；容器无 `/dev/fastrpc*`、无 `/dev/qrtr*`、无 `/sys/bus/qrtr` | 可执行但无法实际提供隧道服务；与已装 fc44.armada 快照版并存会冲突 |
+| chromaos-libssc / iio-sensor-proxy | 隔离执行 `ssccli --version` 输出 `libssc version 0.4.4`；`/sys/bus/iio/devices` 有 `iio:device0/1`，但无 `/dev/iio*` 节点，SSC 走 QRTR（无 qrtr 总线） | 库可加载，传感器链路在容器内不通 |
+| chromart-bench 1.1.0 | 已装二进制与源内同哈希；headless 短跑成功：320×180、3 帧、`ChromaVK Adreno (TM) 750`、80.71 FPS、RT 9.02 ms、`vvl_errors=0`；ADVK 无 `VK_KHR_ray_query` | 低风险、已在容器验证；只能在 ChromaVK 下运行 |
+| chromaos-gaming 1.4.2 | PyQt6 面板，写 `~/.config/chroma-gaming/profiles.json`，导出 `CHROMAPRISM`/`CHROMAPRISM_FG`/`PRISM_NN_SR`/`PRISM_NPU`/`PRISM_SR_MODEL`/`VKD3D_CONFIG`/`FEX_*`；模型下拉读 `/usr/share/chromaos/prism/*.bin`，预设引用 `prism_k2_temporal_sr_fp16.bin`（仅源内 2.1.0 有） | 纯 GUI 无设备依赖，但预设与现役权重/驱动不匹配；未在容器运行（需 Qt/Wayland 会话） |
+| chromaos-prism-ffx 1.1.0 | noarch，含 Windows PE `amd_fidelityfx_framegeneration_dx12.dll`（自称 3.1.7）+ 源码；`chromaos-prism-ffx install <dir>` 会**覆盖游戏目录中的 AMD FSR3 FG DLL**（备份 `.orig`）；依赖 ChromaVK Track B 哨兵协议 | 仅对 Wine/Proton DX12 游戏有意义；ADVK 下无 Track B，装了也无效 |
+| chromaos-steam-arm64 1.0.0 | 从 `client-update.steamstatic.com` 拉 `steam_client_publicbeta_linuxarm64` 并解包到 `~/.local/share/Steam`；Requires `fex-emu`、`gamescope`、`mangohud` | 容器无 `fex-emu`/`gamescope` RPM（仅有 terra-gamescope），会触发外部下载，不建议装 |
+| chromaos-desktop-config 45-10 | 安装 `/etc/polkit-1/rules.d/50-chromaos-wheel.rules`：**wheel 组对任意 polkit action 直接 `YES`**；覆盖 `/etc/xdg/kwinrc`、SDDM Wayland、`environment.d`（`TU_DEBUG=` 清空）、`zram-generator`（ram/2 zstd）、`sysctl.d`（`vm.max_map_count=2147483642`、`swappiness=100`）、limits、Chromium/Firefox VAAPI 策略、flatpak global overrides；postinstall 改 `/etc/bluetooth/main.conf` 并启用 `chromaos-flatpak-flathub.service`（联网注册 flathub，可能切 sjtu 镜像） | 对 ArmadaOS 容器是**高风险配置覆盖**，不建议安装 |
+| chromaos-firstboot 1.0-9 | 首启向导（cage + PyQt6）：`dnf5 install` 整套桌面、`chpasswd`、enable `denial-mobile/sddm`、`reboot` | 交互式装机器件，容器内不应安装 |
+| chromaos-release 45-15 | `apply-branding` 用 sed 改写 `/usr/lib/os-release` 的 NAME/VERSION/ID 为 ChromaOS；`80-chromaos.preset` enable 一批 `piano-*`、`sddm`、`gdm`、`sshd`；新增 `chromaos.repo`/`denial.repo` 指向 `repo.code002.xyz` | 会改发行版身份并启用不存在的 unit，不建议安装 |
+
+### 容器与仓库处理
+- **容器**：只在 `~/.cache/chroma-components-audit-20270102/` 下下载、校验、解包、探测；未安装任何 RPM、未执行 scriptlet、未启停服务、未切换 ICD、未重启图形会话。受保护进程 gamescope `676`、合成器 `802`、Decky `413` 未触碰。
+- **仓库**：仅追加本条记录；`HEAD` 仍为 `fc27a00`，原有 7 项 PRISM 未提交改动原样保留；未改 Mesa pin、ICD、Dockerfile。本次不 commit/push。
+- 结构化证据：`all-non-mesa.json`、`latest-components.json`、`downloads.json`、`metadata/*.txt`、`evidence/*.log`（含 `prismd-strace.log`、`vaapi-init.log`、`chromavk-prism-strings.txt`、`hud-layer-repo-probe.txt`）；可复现入口 `inventory.py`、`fetch_components.py`、`unpack_all.sh`、`probe_runtime.sh`。
+
+### 仍未验证
+- 未安装任何 RPM，因此没有验证安装后 `%post`/`%posttrans` 的实际副作用（`/etc` 覆盖、bluetooth 改写、flatpak 联网注册、systemd preset 生效）。
+- 未跑 `VK_CHROMA_prism` 真实帧生成/超分画面（只核对了扩展存在性与权重文件名匹配），也未验证 Track B DLL 劫持在真实游戏中的行为。
+- 未验证 VAAPI 在 `libva >= 2.24` 下的行为（容器无该版本），也未验证驱动是否能枚举到 `video32/33`；驱动硬编码 `/dev/video0/1`，是否另有枚举逻辑未确认。
+- 未验证 hexagonrpcd 隧道、iio-sensor-proxy 实际读数、`chromaos-gaming` GUI 与 `chromaos-hud` 实际覆盖层渲染（未启动 HUD，避免干扰现役 gamescope 会话）。
+- 未查证源内包 spec/构建配方，无法解释 `libva >= 2.20` 与 `__vaDriverInit_1_24` 的约束不一致，也无法确认 ADVK 是否计划实现 `VK_CHROMA_prism` 与 ray query。
+
+## 2027-01-02 — 驱动上游（Project-ChromaOS/Mesa-Chromaos）提交核对
+
+### 现象与范围
+- 需求：查看驱动上游最近提交，并对照仓库两个 pin 的落后量。只做只读核对与隔离探测，未改任何 pin、未重建、未安装。
+- 上游仓库：`Project-ChromaOS/Mesa-Chromaos`，默认分支 `main`，核对时 HEAD = **`5b93d86b9762`**（2027-01-02T04:42:42Z），`pushed_at` 2027-01-02T04:48:47Z。无其他分支；发布为 `advk-android-kgsl-*` 标签/Release，最新 `advk-android-kgsl-5b93d86`（2027-01-02T04:48:48Z），历史还有 `-39293f8`、`-0aa9555`、`-8f1acdc`、`-7bc3ede`、`-40ab643`、`-433e027`。
+- 仓库 pin：ADVK `scripts/armada/anland/advk/sources.json` = `8f1acdc23e1966f646c709c099e3dbe8a2620e06`；ChromaVK `ArmadaOS.Dockerfile: MESA_CHROMAOS_COMMIT` = `add82fda88f328adf9a7e37efa224f2d49978b39`。
+- 落后量（GitHub commits 列表定位）：**ADVK pin 落后 11 个提交**；**Mesa/ChromaVK pin 落后 73 个提交**。
+
+### ADVK pin 之后的 11 个提交（最新在前）
+- `5b93d86` advk,ir_next：修正 Adreno float controls 上报与 RTZ 转换（FP16 保留 denorm、FP32 FTZ、ALU 为 RTE；`ir_next/src/from_nir.rs` 尊重执行模式 RTZ）。
+- `7f89865` advk,ir_next：zero-init workgroup memory（`VK_KHR_zero_initialize_workgroup_memory`）与间接绘制 VS 驱动参数修复（`CP_DRAW_INDIRECT_MULTI` 写 VS 常量文件；`ADVK_PBIN_VERSION` 升到 4）。
+- `dcb582f` advk：持久化 `VkPipelineCache` 序列化与命中反馈。
+- `27dd509` ir_next：NIR 中下沉 `load_sample_pos`、`is_helper_invocation`。
+- `27a340d` advk,ir_next：下沉 `txp/tg4_offsets`，修 depth/stencil `vkCmdBlitImage`。
+- `c38396f` advk,ir_next：修 `dFdy` 符号、point coord、clip/cull 打包、`barycentric_at_offset/sample`。
+- `36c565f` advk：初始化 A8xx GMEM resolve 寄存器，修 MSAA resolve 样本。
+- `b46ad87` advk,ir_next：修 BDA `global_offset` 寻址、`sample_shading` 标志与 A8xx 特例。
+- `39293f8` advk：`HOST_TRANSFER_BIT` 下保持 depth/stencil image tiled。
+- `433e027` advk,meson：**为 Wayland/X11 KGSL 构建保留 WSI DRM（`HAVE_LIBDRM`）**。
+- `0aa9555` ir_next,advk：按 `has_fs_tex_prefetch` 门控 FS 纹理预取（Adreno 840）。
+- `8f1acdc`（当前 pin）advk：`VK_ANDROID_external_memory_android_hardware_buffer`。
+
+### 73 个提交中与 ChromaVK/PRISM 相关的部分
+- PRISM 发布线：`19d2192` 27.0.7（conv_v7 4 行窗口 + k=1 LDS + 576×320 smart grid，1080p SR 11.14→5.75）、`b9fe03a` 27.0.6（PRSN v8、PRFG v1、双深度、reactive、Alpha UI、zero-reset DRS）、`fdc70bc` 27.0.3（3x/4x MFG v2）、`4ffd480` 27.0.2（A830/UE5/IR3 与内存稳定性）。
+- ChromaVK 正确性：`4105a4b` 修 Adreno 830 上 Khronos Vulkan CTS 1.4.7.1 全部驱动缺陷；`b5d7e09` freedreno/tu 模板链接与 Android/Bionic 构建兼容；`6c61761`/`0b06435` RT 与 DXR 修复（morton_sort、UCHE fault、BVH、RT 栈深度 8）。
+- 上游 Mesa 同步：`a330171` 合入 `c2d46a57..2543f83f`、`d4d9d08` 合入 `2cb8e8d3..c2d46a57`（均为 27.0.0-devel）。
+- 新驱动：`dbf798c` 引入 ADVK（A7xx/A8xx Vulkan 1.4 + IR-Next）、`ac81d01` 起 ir_next Phase 0/1→6、`43e4159` 新增 `-Dvulkan-drivers=advk` 构建选项、`2de936d` 加入 Qualcomm KGSL 后端（PR #3 合入 `40ab643`）。
+- 与本仓库 PRISM 资产对应：上游 27.0.7 的权重名集合（`prism_k2_*`、`prism_fg_k2`、`prism_dlss5_multi_400k`）与源内 `chromaos-prism 2.1.0` 一致，而现役 ChromaVK（`git-7d463fbc95`）只认 `prism_dlss5_multi_400k` 与 `prism_sr_unet_v2`。
+
+### 关键发现：ADVK pin 缺 WSI DRM（上游已修）
+- 取证（上游源码，API 取 `meson.build`）：在 pin `8f1acdc` 上，`freedreno_kmds != ['msm'] and (with_freedreno_vk or with_advk_vk)` 为真，且 `_vulkan_drivers` 等于 `['advk']`，于是落入 `else: system_has_kms_drm = false`。仓库 `scripts/armada/anland/advk/build.sh` 恰好使用 `-Dvulkan-drivers=advk -Dfreedreno-kmds=kgsl -Dplatforms=x11,wayland`。
+- 取证（容器内实测）：`readelf -d /usr/lib64/libvulkan_advk.so` 的 NEEDED 列表**没有 `libdrm.so.2`**（ChromaVK 有），二进制内 `wsi_drm` 相关字符串为 0；`armada-vulkan advk vulkaninfo` 仍能枚举 `ADVK FD750` 与 `VK_KHR_wayland_surface`/`VK_KHR_xcb_surface` 实例扩展。
+- 上游 `433e027` 说明：`system_has_kms_drm=false` 会省略 `wsi_common_drm.c`，`wsi_common.c` 的 `configure_image()` 退化到 `WSI_IMAGE_TYPE_CPU` 分支并错误重解释 `wsi_drm_image_params.num_modifier_lists`，导致**任何 Wayland/X11 Vulkan swapchain 创建都以 SIGBUS(BUS_ADRALN) 崩溃**；修复为在 `platforms` 含 x11/wayland 时保留 `system_has_kms_drm`。
+- 结论（静态证据+上游提交说明，非运行时复现）：当前安装的 ADVK（`git-8f1acdc23e`）存在该 WSI 缺陷，Wayland/X11 下创建 swapchain 预期崩溃；仅做无窗口的 `vulkaninfo`/离屏计算不会暴露它。
+
+### 容器与仓库处理
+- **容器**：只做只读检查与隔离探测（`~/.cache/chroma-components-audit-20270102/wsi-probe.c` + `evidence/*.log`）。为验证 swapchain 曾临时启动**独立** headless weston 与 headless gamescope（各自私有 `XDG_RUNTIME_DIR`），未连接现役 `gamescope-0`，未触碰 PID 676/802/413，未安装/切换任何驱动。
+- **仓库**：仅追加本条记录；未修改 `sources.json`、`build.sh`、`MESA_CHROMAOS_COMMIT` 或任何补丁；不 commit/push。
+- 建议（未执行）：优先把 ADVK pin 升到 `5b93d86b9762`（对应 Release `advk-android-kgsl-5b93d86`，含 WSI DRM 修复与 10 个正确性修复），需同步 `advk/sources.json`、`advk/build.sh` 的 `REVISION` 与相关测试断言，并重新做离屏+窗口化验证；ChromaVK pin 更新（73 个提交）涉及 PRISM 27.0.7 与上游 Mesa 同步，需先核对并重基 `scripts/armada/anland/mesa-chromaos/` 的 4 份 KGSL 补丁，且权重与驱动必须成对升级。
+
+### 仍未验证
+- 未在运行时复现 ADVK 的 swapchain SIGBUS：`weston --backend=headless` 与自建 headless gamescope 下 ChromaVK 与 ADVK 都停在 `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`（`-1000000000`）或 `vkcube` 同报 rc=139，该环境不能区分驱动；现役会话的 `gamescope-0` 未用于测试，以免干扰用户会话。
+- 未拉取 ADVK 新 pin 源码、未编译验证 `5b93d86`、未跑 CTS/游戏；未核实 11 个提交里是否有需要 Rust wraps 更新的依赖变更（`ir_next` 的 Cargo 路径无提交记录，但未逐一比对 `Cargo.lock`）。
+- 未评估 Mesa/ChromaVK pin 更新与现有 4 份 KGSL 补丁的冲突范围，也未验证 PRISM 27.0.7 与源内 `chromaos-prism 2.1.0` 权重在真实渲染中的表现。
+## 2027-01-02 — 构建容器仓库（Droidspaces-rootfs-KDE-builder）脚本组件审查
+
+### 现象与范围
+- 结论前置：源内 ChromaOS 组件（PRISM/VAAPI/Hexagon/HUD/gaming 等）要等它们支持 ADVK 才有意义，本轮改为审查**本仓库自身**的脚本组件。
+- 范围：`scripts/armada/` 下 **110 个文件**（排除 `pinned-inputs/prism/decky/node_modules` 与 `__pycache__`）、`tests/` 17 个测试文件、`ArmadaOS.Dockerfile` 中的调用点。只读审查 + 本地跑测试，未改代码、未构建、未 commit。
+- 基线：`HEAD=fc27a00`；工作区已有 7 项 PRISM 未提交改动（含本轮追加的文档）。审查期间未触碰这些改动。
+
+### 实测结果（可复现）
+- **语法**：全部 shell 脚本 `bash -n` 通过（0 失败）；全部 `.py` 用 `compile()` 检查通过（0 失败）。
+- **测试**：`python3 -B -m unittest discover -s tests` → **Ran 187 tests，OK (skipped=16)，rc=0，15.9 s**。测试分布：container_state 35、pinned_inputs 20、container_setup 16、prism_service 13、turnip_selection 12、upstream_sync 12、mesa_chromavk 11、advk 10、mangohud 9、fex_download 7、gamescope_port 6、desktop_session 5、prism_decky 5、prism 3、pinned_pipeline 2 等。
+- **危险模式扫描**：无 `curl|sh`、无 `eval`、无 `chmod 777`、无 `--insecure`；`rm -rf` 全部作用于受控变量（`$WORK`/`$SRC`/`$BUILD`/`$TOPDIR`/`$tmp`）或 `trap` 清理；`git clone` 仅出现在构建/自更新脚本且固定到 commit 或受 `MIRRORS` 列表约束。
+- **下载校验**：`mangohud/build-mangohud-container.sh` 的 `fetch()` 对每个文件做 `sha256sum -c`；`prism/pack.py` 对 3 个 RPM 与全部成员做 SHA256 并写回 `lock.json`；`install-pinned-armada.py` 校验 `archiveSha256` 与逐文件 sha256。`fex/build-fex.sh`、`box64/build-box64.sh` 走 codeload tarball 时只固定 commit、**没有 tarball 哈希校验**（仅 TLS + commit 固定）。
+
+### 组件清单（按目录）
+| 目录 | 文件数 | 作用 | 关键点 |
+|---|---:|---|---|
+| `anland/` | 14 | 显示后端与会话：`advk/`（build.sh + install.py + armada-vulkan + sources.json + submit-smoke.c）、`gamescope-port/`（anland-port.patch + apply.py + lock.json + 测试）、`mesa-chromaos/`（4 份 KGSL 补丁）、启动/PRISM/Steam 包装、3 个 patch 脚本、`verify-anland-kwin.py` | 双驱动并存：ChromaVK 承担 EGL/Gallium 与 PRISM，ADVK 作新 Vulkan 默认 |
+| `fex/` | 21 | FEX 构建（`build-fex.sh`，pin `95d69be5`）、binfmt、x86-64 库安装、`install-zink.sh`、15 份内核/源码补丁、`zink-test.c` | 补丁在 `build-fex.sh` 运行时以 `patch --fuzz=0` 应用；Dockerfile 整目录 COPY |
+| `box64/` | 15 | `build-box64.sh`（pin `76a690cf`）、binfmt、box64rc、Steam 兼容工具、x86-64 库、RPM spec + build-rpm、`bench/` | `--nogpgcheck` 仅用于本仓库自建、未签名的 box64 RPM |
+| `mangohud/` | 6 | `build-mangohud-container.sh`（pin `199227b1`）、metrics 补丁、energy-model service、presets、versions 行 | 唯一做了完整 sha256 校验的下载器 |
+| `pinned-inputs/` | 4 组 | `runtime`/`control`/`compat`/`prism` 的 `lock.json + payload.zip`，`prism/pack.py` 生成器 | `prism` 锁的是 RPM 1.1.0 / FFX 1.0.0 / HUD 1.1.0-2（**有意保留旧版**，不是漏更新） |
+| `configure/` | 10 | 首启/桌面配置：Decky 配置、Turnip 选择、splash、perf、session-socket、steam-desktop、bazaar-pin、sts2、`install-pinned-armada.py` | `install-pinned-armada.py` 是 pinned 输入的安装入口 |
+| `container-setup/` | 4 | 容器内自助修复 GUI/CLI（19.5 KB + 10.6 KB），可运行时 `git clone` 本仓库到 `~/.local/share` | 3 个镜像源（含两个第三方 GitHub 代理） |
+| `container-state/` | 5 | 环境快照/恢复（32 KB Python）+ Android 宿主侧 `host-transfer.sh` | 会提示 bundle 含 Steam 凭据 |
+| 根 | 8 | `armada-container-session-control`、`as-user.sh`、`port-fex-to-box64.py`(47 KB)、`README.md` | — |
+
+### 发现（按严重度）
+1. **ADVK pin 有三份副本且无一致性测试**：`ArmadaOS.Dockerfile: ARG ADVK_COMMIT=8f1acdc…`、`advk/sources.json: revision`、`advk/build.sh: REVISION=`。`tests/test_armada_advk.py` 只断言 Dockerfile 里的构建块内容（`--select-default`、`ldd` 检查等），**没有**断言三处 pin 相等；Mesa 侧则 `test_armada_mesa_chromavk.py` 有 `ARG MESA_CHROMAOS_COMMIT=<pin>` 断言。→ 升 ADVK pin 时容易只改一处。建议加一条断言。
+2. **`advk/install.py --select-default` 之后，`armada-steam-anland.sh` 的注释与行为已过时**：该脚本在 `VK_DRIVER_FILES` 为空时设 `/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json`，注释写「Zink uses the same Turnip driver as gamescope」。ADVK 成为默认后，这个 manifest 已被 `install.py` 改写成指向 `libvulkan_advk.so`，于是 Steam CEF 的 Zink 会跑在 ADVK 上而不是 Turnip。**这是行为变化而非笔误**，需明确是否预期并补验证/改注释。
+3. **README 覆盖不全**：`scripts/armada/README.md` 只写了 `mangohud/ box64/ anland/ configure/` 四块，缺 `anland/advk`、`anland/gamescope-port`、`fex`、`pinned-inputs`（含四组锁）、`container-setup`、`container-state`、`box64/rpm` 等 15 个目录。文件头还写着「Every file here is consumed by `ArmadaOS.Dockerfile`」，实际 `box64/bench`、`box64/rpm`、`fex/patches`（运行时应用）、`prism/decky`（打包源）并非直接 COPY。
+4. **`armada-prism.sh` 的 ADVK 回退逻辑没有测试**：脚本正确实现了「ADVK 无 `VK_CHROMA_prism` → 显式 PRISM 启动切到 `chromavk_icd.aarch64.json`，且不覆盖用户自定义 ICD」，但 `tests/test_armada_prism.py` 只有 3 项（bind mount、env 默认、覆盖），未断言 ICD 选择分支。属回归风险点。
+5. **`set -e` 分布不均（本条原描述有误，已更正）**：`fex/install-x86-64-libs.sh` 实际有 `set -eu`（位于文件第 97 行，上一轮用 `head -40` 扫描时漏检）。真正没有 `set` 行的是三个被 `source`/内嵌的函数或包装脚本：`armada-gamescope-startup.sh`、`armada-steam-anland.sh`、`armada-prism.sh` —— 它们不能加 `set -e`，否则会污染被注入的会话 shell。只有 `set -u` 的是 `container-setup.sh`、`container-setup-gui.sh`、`container-state-gui.sh`、`host-transfer.sh`、`steam-fex.sh`、`mangohud-versions.sh`、`bench/run-matrix.sh`，多为需要“逐项检查并汇总退出码”的容错脚本，因此不改成 `set -e`。
+6. **`sources.json` 已声明 `prism_extension: false`**，与实测一致（ADVK 运行时不暴露 `VK_CHROMA_prism`），但没有任何脚本读取该字段做门控 —— 目前只靠 `armada-prism.sh` 的硬编码回退。
+
+### 容器与仓库处理
+- 只读审查 + 本地测试；未修改任何脚本、pin、Dockerfile 或测试；未构建镜像；未触碰现役进程。
+- 未 commit/push；工作区原有 7 项 PRISM 改动保持原样（本轮仅追加本文档条目）。
+
+### 仍未验证
+- 未在服务器/容器实际执行 `ArmadaOS.Dockerfile` 构建，因此各 `RUN <<EOF>` 段的 heredoc 变量展开、`dnf history undo` 回滚、`mesa-chromaos` 4 补丁断言与 ADVK 构建块的实际通过性未在真实构建中复核。
+- 未验证 `armada-steam-anland.sh` 在 ADVK 默认下的 Steam CEF/Zink 行为（需真实镜像与游戏会话）。
+- 未审计 `port-fex-to-box64.py`（47 KB）与 `container-state.py`（32 KB）的逐行逻辑，只做了语法与测试覆盖层面的检查。
+- 未评估第三方 GitHub 代理（`gh.monlor.com`、`gh-proxy.com`）在供应链上的风险，仅记录其存在；`fex`/`box64` 的 codeload tarball 无哈希校验也仅记录。
+
+## 2027-01-02 — 上一轮脚本审计发现的修复
+
+### 修复内容
+- **ADVK pin 一致性断言（新增测试）**：`tests/test_armada_advk.py` 新增 `test_pin_agrees_across_dockerfile_sources_and_build_script`，把 `ArmadaOS.Dockerfile` 的 `ARG ADVK_COMMIT`、`advk/sources.json` 的 `revision`、`advk/build.sh` 的 `REVISION` 三处拉平比较，并断言 `repository`/`driver`/`kernel_driver` 与 `prism_extension: false`。以后只改一处会直接报测试失败。
+- **PRISM 回退逻辑可测 + 新增测试**：`scripts/armada/anland/armada-prism.sh` 给三个 ICD 路径加了一个**默认为空的** `ARMADA_VULKAN_ROOT` 前缀（生产路径完全不变），`tests/test_armada_prism.py` 新增 `test_advk_default_still_selects_chromavk_for_prism`，覆盖四个分支：未设环境变量→选 `chromavk_icd`；环境变量等于会话默认 manifest（即 ADVK 安装后的 `freedreno_icd`）或 `advk_icd` → 仍改选 `chromavk_icd`；用户自定义 ICD → 不动；`chromavk_icd` 不存在 → 不凭空设置。
+- **过时注释修正**：`scripts/armada/anland/armada-steam-anland.sh` 不再声称 Zink 跑在 Turnip 上，改为说明它跟随会话默认 ICD（ADVK 安装前是 ChromaVK/Turnip，`advk/install.py --select-default` 之后是 ADVK），并在 `VK_DRIVER_FILES` 赋值处标注“这是会话默认 manifest，不是驱动 pin”。行为本身未变。
+- **README 补齐**：`scripts/armada/README.md` 从 5 个章节扩到 12 个，新增 `anland/advk/`、`anland/gamescope-port/`、`fex/`、`pinned-inputs/`、`container-setup/`、`container-state/`、`box64/rpm/`+`box64/patches/` 与根目录 `port-fex-to-box64.py`；开头不再声称“每个文件都被 Dockerfile COPY”，改为区分“构建/打包材料”；`armada-prism.sh` 与 `armada-steam-anland.sh` 两行补上双驱动说明。
+- **更正上一轮审计中的错误结论**：`fex/install-x86-64-libs.sh` 实际有 `set -eu`（第 97 行，上一轮 `head -40` 扫描漏检）；真正没有 `set` 行的是三个被 `source` 的脚本（不能加，否则污染会话 shell），其余只有 `set -u` 的属于“逐项检查汇总退出码”的容错脚本，因此不改。原条目已就地更正。
+
+### 实测结果
+- 全量测试：`python3 -B -m unittest discover -s tests -q` → **Ran 189 tests，OK (skipped=16)，rc=0，10.2 s**（修复前 187，新增 2 项）。
+- 语法：`bash -n` 两个改动脚本均通过；两个改动测试文件 `compile()` 通过。
+- 未改动的范围：`ArmadaOS.Dockerfile`、ADVK/Mesa pin、`pinned-inputs` 资产、`advk/install.py`、全部补丁文件均未动；工作区原有的 7 项 PRISM 未提交改动保持原样。
+
+### 仍未验证
+- 未构建 ArmadaOS 镜像；本轮只改了脚本注释、README、测试与测试钩子（`ARMADA_VULKAN_ROOT`），但 `armada-prism.sh` 会被 `pinned-inputs` 的 Decky 测试改路径后重跑，已随套件通过；真实镜像内行为仍需下一次 CI 构建确认。
+- 未提升 ADVK pin（仍 `8f1acdc`，落后上游 11 个提交，含 WSI DRM 的 `433e027` 修复）：那是需要重新构建与实机验证的独立变更，本轮未做。
+- 未为 `armada-steam-anland.sh` 在 ADVK 默认下的 Steam CEF/Zink 行为补运行期验证（需真实镜像与游戏会话）。

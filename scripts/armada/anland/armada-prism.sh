@@ -20,9 +20,12 @@ if [[ $target == disabled || ( $target == unset && $auto == 1 ) ]]; then
 fi
 # ADVK has no VK_CHROMA_prism. An explicit PRISM launch selects the retained
 # ChromaVK ICD, but never overrides a separately selected per-game custom ICD.
-legacy_icd=/usr/share/armada/vulkan/chromavk_icd.aarch64.json
-stock_icd=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json
-advk_icd=/usr/share/armada/vulkan/advk_icd.aarch64.json
+# ARMADA_VULKAN_ROOT is a test-only path prefix; the shipped default is empty
+# and keeps the absolute paths below unchanged.
+vulkan_root=${ARMADA_VULKAN_ROOT:-}
+legacy_icd=$vulkan_root/usr/share/armada/vulkan/chromavk_icd.aarch64.json
+stock_icd=$vulkan_root/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json
+advk_icd=$vulkan_root/usr/share/armada/vulkan/advk_icd.aarch64.json
 custom_driver=0
 for key in VK_DRIVER_FILES VK_ICD_FILENAMES; do
     value=${!key:-}

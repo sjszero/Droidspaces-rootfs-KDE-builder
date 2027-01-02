@@ -76,4 +76,24 @@ class AdvkInstall(unittest.TestCase):
         docker=(ROOT/'ArmadaOS.Dockerfile').read_text();block=docker.split("RUN <<'EOF_ADVK'",1)[1].split('EOF_ADVK',1)[0]
         self.assertIn('bindgen-cli',block);self.assertIn('--select-default',block);self.assertIn('ldd /usr/lib64/libvulkan_advk.so',block)
         script=(ROOT/'scripts/armada/anland/advk/build.sh').read_text();self.assertIn('-Dgallium-drivers=',script);self.assertIn('--wrap-mode=nodownload',script)
+    def test_pin_agrees_across_dockerfile_sources_and_build_script(self):
+        # ADVK_COMMIT lives in three places; a partial bump silently builds a
+        # driver that does not match the recorded revision.
+        import re
+        docker = (ROOT / 'ArmadaOS.Dockerfile').read_text()
+        arg = re.search(r'^ARG ADVK_COMMIT=([0-9a-f]{40})$', docker, re.M)
+        self.assertIsNotNone(arg, 'ARG ADVK_COMMIT missing from ArmadaOS.Dockerfile')
+        sources = json.loads((ROOT / 'scripts/armada/anland/advk/sources.json').read_text())
+        script = (ROOT / 'scripts/armada/anland/advk/build.sh').read_text()
+        revision = re.search(r'^REVISION=([0-9a-f]{40})$', script, re.M)
+        self.assertIsNotNone(revision, 'REVISION missing from advk/build.sh')
+        self.assertEqual(arg.group(1), sources['revision'])
+        self.assertEqual(arg.group(1), revision.group(1))
+        self.assertEqual(sources['repository'],
+                         'https://github.com/Project-ChromaOS/Mesa-Chromaos.git')
+        self.assertEqual(sources['driver'], 'advk')
+        self.assertEqual(sources['kernel_driver'], 'kgsl')
+        # The PRISM launcher falls back to ChromaVK because of this: if a future
+        # ADVK starts exposing the extension, the fallback must be revisited.
+        self.assertIs(sources['prism_extension'], False)
 if __name__=='__main__': unittest.main()
